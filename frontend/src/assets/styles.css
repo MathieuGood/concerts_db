@@ -63,6 +63,18 @@
   }
 }
 
+/* Safari 26 ignores theme-color: it colours the status bar and its toolbar from the page background
+   and from the bars at the screen edges, which must be opaque (see AppHeader and AppTabBar). */
+html,
+body {
+  background-color: var(--color-gray-50);
+}
+
+html.dark,
+.dark body {
+  background-color: var(--color-gray-950);
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, sans-serif;

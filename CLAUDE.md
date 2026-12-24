@@ -20,8 +20,8 @@ docker exec concerts_db-backend-1 uv run python src/scripts/import_csv.py [--fil
 docker exec concerts_db-backend-1 uv run python src/scripts/export_csv.py > ~/apps/concerts_db/backups/concerts_$(date +%Y%m%d).csv
 ```
 
-### Backups: the cron must be updated by hand
-The VPS crontab still only runs the daily 03:00 CSV export to `~/apps/concerts_db/backups/`. A deploy does not touch the crontab. Add the full backup with `crontab -e`:
+### Backups
+The VPS crontab (not touched by a deploy, edit with `crontab -e`) runs the CSV export at 03:00 to `~/apps/concerts_db/backups/` and the full backup at 03:30:
 ```
 30 3 * * * docker exec concerts_db-backend-1 uv run python src/scripts/backup_db.py >> /home/ubuntu/apps/concerts_db/backups/backup_db.log 2>&1
 ```
@@ -218,6 +218,7 @@ Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`,
 
 - **UI language:** French, server messages included (they are shown as is in toasts).
 - **Dark theme:** `useTheme` toggles `.dark` on `<html>`, saves to `localStorage`, live-follows `prefers-color-scheme`. An inline script in `index.html` sets the class before the first paint.
+- **iPhone bars:** Safari 26 ignores `theme-color` and takes the colour of its bars from the page background and the opaque bars at the screen edges. On mobile, header, tab bar, `html` and `body` share the page background: keep them opaque.
 - **GET cache:** `services/api.ts` caches GET promises for 5 minutes (parallel calls share one request) and clears everything after any mutation, login or logout. Views just call the services.
 - **Events:** the list stays mounted while an event is open in the dialog above it, which keeps search, filters and scroll. Search, filters and order live in the URL.
 - **Inline creation:** `ArtistSelectOrCreate` / `VenueSelectOrCreate` / `FestivalSelectOrCreate` wrap `EntityPicker`; people use `AttendeeMultiSelect`.
@@ -247,7 +248,7 @@ event_date,event_name,venue,city,country,festival,artists,concert_comments,setli
 ## Known gaps
 
 - World map / city heatmap: planned (add lat/lng, geocode Nominatim, Leaflet).
-- Backups stay on the VPS: no email/NAS delivery, no rotation, and the cron must be updated by hand (see Deploy).
+- Backups stay on the VPS: no email/NAS delivery, no rotation.
 - No database migrations.
 
 ---
