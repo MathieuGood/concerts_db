@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -18,6 +19,8 @@ from routes.event import router as event_router
 from routes.venue import router as venue_router
 from routes.auth import router as auth_router
 from routes.admin import router as admin_router
+from routes.api_key import router as api_key_router
+from routes.v1 import router as v1_router
 from routes.transfer import router as transfer_router
 
 
@@ -40,6 +43,44 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     )
 
 
+# Fields people type in the app; the others keep their technical name.
+FIELD_LABELS = {
+    "name": "nom", "firstname": "prénom", "lastname": "nom", "year": "année", "email": "e-mail",
+    "password": "mot de passe", "current_password": "mot de passe actuel", "new_password": "nouveau mot de passe",
+}
+
+
+ERROR_TEXTS = {
+    "extra_forbidden": "champ inconnu",
+    "date_from_datetime_parsing": "date invalide (AAAA-MM-JJ attendu)",
+    "date_parsing": "date invalide (AAAA-MM-JJ attendu)",
+    "int_parsing": "nombre entier attendu",
+    "json_invalid": "JSON invalide",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    def describe(error) -> str:
+        field = ".".join(FIELD_LABELS.get(part, str(part)) for part in error["loc"][1:])
+        context = error.get("ctx", {})
+        if error["type"] == "missing":
+            text = "champ obligatoire"
+        elif isinstance(context.get("error"), ValueError):  # raised by our own validators
+            text = str(context["error"])
+        elif error["type"] == "value_error":  # EmailStr
+            text = "adresse e-mail invalide"
+        else:
+            limits = [f"{word} {context[key]}" for key, word in (("ge", "minimum"), ("le", "maximum")) if key in context]
+            text = f"valeur invalide ({', '.join(limits)})" if limits else ERROR_TEXTS.get(error["type"], "valeur invalide")
+        return f"{field} : {text}" if field else text
+
+    return JSONResponse(
+        status_code=422,
+        content={"success": False, "data": None, "message": "; ".join(describe(e) for e in exc.errors())},
+    )
+
+
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
@@ -51,6 +92,8 @@ app.add_middleware(
 app.include_router(root_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(api_key_router)
+app.include_router(v1_router)
 app.include_router(transfer_router)
 app.include_router(country_router)
 app.include_router(city_router)

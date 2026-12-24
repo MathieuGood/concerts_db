@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict
 from typing import Optional
 from schemas.city import CityResponse
+from schemas.name import Name
 
 
 class VenueBase(BaseModel):
@@ -9,7 +10,7 @@ class VenueBase(BaseModel):
 
 
 class VenueCreate(VenueBase):
-    pass
+    name: Name
 
 
 class VenueResponse(BaseModel):

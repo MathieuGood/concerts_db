@@ -3,19 +3,31 @@
 ## Deploy
 
 - **URL:** `https://concerts.mathieubon.com` · **VPS port:** 8082 (nginx → Docker Compose)
-- **Deploy:** push `main` → GH Actions → SSH VPS → `git fetch origin && git checkout main && git reset --hard origin/main` + `docker compose -f docker-compose.prod.yml up -d --build`
+- **Deploy:** push `main` → GH Actions `test` job (pytest, type-check, build, `nginx -t`) → `deploy` job, only if it passes → SSH VPS → `git fetch origin && git checkout main && git reset --hard origin/main` + `docker compose -f docker-compose.prod.yml up -d --build`
 - **VPS dir:** `~/apps/concerts_db/` · **DB:** `/data/concerts_db.sqlite` (volume `./data:/data`)
 - **GH secrets:** `VPS_SSH_KEY`, `VPS_HOST=51.91.98.35`, `VPS_USER=ubuntu`, `SECRET_KEY` (JWT signing, `openssl rand -hex 32`)
+- **CI on pull requests:** the `test` job only, no secrets needed. Workflow: `.github/workflows/deploy.yml`
 - **Infra docs:** `/Users/mathieugood/guru_code/vps/CLAUDE.md`
 - **Admin login:** `bon.mathieu@gmail.com` / (password changed via `/admin`)
 
 ### One-off commands (VPS)
 ```bash
-# Import/export CSV
-docker exec concerts_db-backend-1 uv run python src/scripts/import_csv.py
-docker exec concerts_db-backend-1 uv run python src/scripts/export_csv.py
-# Daily backup cron (installed): 03:00 export to ~/apps/concerts_db/backups/
+# Full backup: consistent copy of the SQLite file, in /data/backups (= ~/apps/concerts_db/data/backups on the host)
+docker exec concerts_db-backend-1 uv run python src/scripts/backup_db.py
+# CSV import (default file: /data/concerts_import.csv; default owner: the only admin)
+docker exec concerts_db-backend-1 uv run python src/scripts/import_csv.py [--file /data/x.csv] [--user-email someone@example.com]
+# CSV export: written to stdout, everybody's events
+docker exec concerts_db-backend-1 uv run python src/scripts/export_csv.py > ~/apps/concerts_db/backups/concerts_$(date +%Y%m%d).csv
 ```
+
+### Backups: the cron must be updated by hand
+The VPS crontab still only runs the daily 03:00 CSV export to `~/apps/concerts_db/backups/`. A deploy does not touch the crontab. Add the full backup with `crontab -e`:
+```
+30 3 * * * docker exec concerts_db-backend-1 uv run python src/scripts/backup_db.py >> /home/ubuntu/apps/concerts_db/backups/backup_db.log 2>&1
+```
+- The CSV is not a full backup: it has no users, event owners, artist countries or unused entities.
+- `backup_db.py` never deletes old copies.
+- CSV exports made while SQL echo was on contain SQL logs mixed with the rows (e.g. `dataset/concerts_20260419.csv`); the importer rejects them.
 
 ## Local run
 
@@ -24,13 +36,20 @@ cd backend && uv run uvicorn main:app --reload --app-dir src   # :8000
 cd frontend && npm run dev                                      # :5173, proxies /api/ → :8000
 ```
 
-`backend/.env`: `DATABASE_URI=sqlite+pysqlite:////tmp/concerts_db.sqlite`, `SECRET_KEY=...` required.
+`backend/.env`: `DATABASE_URI=sqlite+pysqlite:////tmp/concerts_db.sqlite`, `SECRET_KEY=...` required. Optional: `DEV=true` (see below), `SQL_ECHO=true` (logs SQL to stdout; keep it off when running `export_csv.py`).
+
+### Checks
+
+```bash
+cd backend && uv run pytest            # temporary DB, ignores backend/.env
+cd frontend && npm run type-check && npm run build-only
+```
 
 ### Dev seed automatique (`dataset/`)
 
 Activer avec `DEV=true` dans `backend/.env` (déjà présent en local).  
 Placer un CSV d'export dans `dataset/` à la racine (gitignored).  
-À chaque démarrage du backend : **reset complet de la DB** + import du CSV le plus récent.  
+À chaque démarrage du backend : **reset complet de la DB** (celle de `DATABASE_URI`) + import du CSV le plus récent.  
 Compte admin créé automatiquement : `dev@dev.com` / `dev`
 
 ```bash
@@ -43,35 +62,42 @@ scp ubuntu@51.91.98.35:~/apps/concerts_db/backups/<fichier>.csv dataset/
 ## Tech stack
 
 - **Backend:** Python 3.12, FastAPI (`root_path="/api"` for Swagger behind nginx), SQLAlchemy 2.0, Pydantic v2, SQLite, uv
-- **Auth:** JWT HS256 7-day tokens (python-jose), bcrypt
-- **Frontend:** Vue 3 `<script setup>`, TypeScript, Vite 7, Vue Router 4, PrimeVue 4 (Aura/violet), Tailwind 4, fetch API
+- **Auth:** JWT HS256 7-day tokens (python-jose), bcrypt; pytest in the `dev` dependency group (`UV_NO_DEV=1` in the image)
+- **Frontend:** Vue 3 `<script setup>`, TypeScript, Vite 7, Vue Router 4, PrimeVue 4 (Aura, pink accent, French locale), Tailwind 4, fetch API
 
 ## Project structure (essentials)
 
 ```
-backend/src/
-├── main.py              # FastAPI + lifespan + routers + CORS (root_path="/api")
-├── config.py            # DATABASE_URI, SECRET_KEY
-├── database/database.py # engine, SessionLocal, get_db
-├── auth/
-│   ├── jwt.py           # create_access_token, decode_token
-│   ├── password.py      # bcrypt hash/verify
-│   └── dependencies.py  # get_current_user, get_optional_user, require_admin
-├── models/              # user, country, city, artist, venue, festival, event, concert, attendee, event_attendee_association, photo, video
-├── schemas/             # Pydantic; EventResponse includes user_id
-├── crud/                # user-scoped: event.py, attendee.py; shared: others
-├── routes/              # one per entity + auth, admin, transfer, root
-└── scripts/             # import_csv, export_csv
+backend/
+├── src/
+│   ├── main.py              # FastAPI + lifespan + routers + CORS (root_path="/api"), error envelopes
+│   ├── config.py            # DATABASE_URI, SECRET_KEY, SQL_ECHO
+│   ├── csv_transfer.py      # CSV export/import, shared by the routes, the scripts and the dev seed
+│   ├── event_api.py         # name-based operations behind /v1 (API keys)
+│   ├── dev_seed.py          # DEV=true only
+│   ├── database/database.py # engine (NullPool, foreign keys enforced), SessionLocal, get_db
+│   ├── auth/                # jwt.py, password.py (bcrypt), dependencies.py (get_current_user, get_optional_user, require_admin)
+│   ├── models/              # user, country, city, artist, venue, festival, event, concert, attendee, event_attendee_association, api_key (ApiKey, ApiLog)
+│   ├── schemas/             # Pydantic; name.py = non-blank names; EventResponse includes user_id
+│   ├── crud/                # one per entity; names.py = case-insensitive name comparison and duplicate check
+│   ├── routes/              # one per entity + auth, admin, transfer, root
+│   └── scripts/             # import_csv, export_csv, backup_db
+└── tests/                   # pytest: auth, entities, events, CSV, v1
 
-frontend/src/
-├── main.ts / App.vue
-├── composables/useAuth.ts, useListState.ts
-├── router/index.ts      # meta.public | requiresAuth | adminOnly
-├── services/            # api.ts (Bearer + 401 redirect), authService, adminService, *Service
-├── components/          # AppHeader, *SelectOrCreate, AttendeeMultiSelect, ConcertRow
-└── views/               # LoginView, EventList, EventForm, AdminView, LibraryView,
-                         # ArtistsView, VenuesView, CitiesView, CountriesView,
-                         # AttendeesView, FestivalsView, StatsView, ImportView
+frontend/
+├── nginx.conf               # prod: SPA fallback, /api proxy, cache headers
+└── src/
+    ├── main.ts / App.vue
+    ├── composables/         # useAuth, useTheme, useNavigation, useGoBack, useAsk (confirm), useNotify (toasts),
+    │                        # useListState (URL), useSortedSearch, useInfiniteScroll, useRowEditing
+    ├── router/index.ts      # meta.public | requiresAuth | adminOnly | eventList; scroll restoration
+    ├── services/            # api.ts (Bearer, GET cache, errors), session.ts (localStorage), *Service
+    ├── components/          # AppHeader, AppTabBar (mobile), EventDetails, ConcertRow, EntityPicker,
+    │   │                    # *SelectOrCreate, AttendeeMultiSelect, LoadError, LinkedText, PasswordField
+    │   └── library/         # LibraryPage (generic entity page), EntityForm, EventLinks, FormField, SuggestInput, helpers
+    ├── utils/               # search.ts (normalize), format.ts (dates, plurals, labels)
+    └── views/               # EventList (home + event dialog), EventForm (dialog content), LibraryView, six entity views,
+                             # StatsView, ProfileView, AdminView, ImportView, LoginView
 ```
 
 ## Routes
@@ -80,33 +106,38 @@ frontend/src/
 |---|---|---|
 | `/login` | LoginView | public |
 | `/` | EventList | **public read** |
-| `/event/:id` | EventForm | **public read**; edit if owner or admin |
-| `/event/new` | EventForm | auth |
+| `/event/:id` | EventList + EventForm dialog | **public read**; `?edit=true` if owner or admin |
+| `/event/new` | EventList + EventForm dialog | auth |
 | `/library`, `/artists`, `/venues`, `/cities`, `/countries`, `/festivals`, `/stats` | *ListView | **public read** |
 | `/attendees` | AttendeesView | auth (user-scoped) |
+| `/profile` | ProfileView (password, API keys, theme, sign out) | auth |
 | `/admin`, `/import` | Admin/Import | admin |
+| anything else | redirect to `/` | |
 
 Router guard in `router/index.ts`: `public` → allow; else require auth; `adminOnly` → require `is_admin`.
 
 ## Authentication & authorization
 
-- **JWT** in `localStorage`. `services/api.ts` auto-injects `Authorization: Bearer`, clears session + redirects on 401.
-- **Read access:** GET on events + shared entities (artists/venues/cities/countries/festivals/concerts) is **public**. GET `/attendee/` requires auth and is user-scoped.
+- **JWT** in `localStorage`. `services/api.ts` injects `Authorization: Bearer`; on 401 it clears the session and goes to `/login?expired=1&redirect=…`.
+- **Token = password:** the token carries an HMAC of the password hash (`pwd` claim), so changing or resetting a password invalidates every token of that user. `PUT /auth/change-password` returns a fresh `access_token`. Tokens without the claim are refused.
+- **Passwords:** 72 bytes at most (bcrypt), otherwise 422. Emails are compared ignoring case.
+- **Read access:** GET on events + shared entities (artists/venues/cities/countries/festivals) is **public**; there an invalid token counts as a guest, so the app checks `/auth/me` once at startup. GET `/attendee/` requires auth and is user-scoped.
+- **Privacy:** event comments, concert comments and attendees are only returned to the event's owner and admins (others get `""` / `[]`). Stripping is done on the response object in `routes/event.py`. Setlists and `i_played` are public.
 - **Write access:** POST/PUT/DELETE require auth.
 - **Per-user scoping:** `events.user_id`, `attendees.user_id`.
   - Events are **visible to all** but only editable/deletable by owner or admin.
   - Attendees are strictly **private per-user**.
-- **Ownership checks in CRUD:**
-  - `crud/event.py create`/`update`: attendees validated to belong to current user (403 otherwise).
-  - `crud/event.py update`: concerts scoped to `Concert.event_id == event_id` to prevent hijacking.
-  - `crud/event.py update`/`delete`: event filtered by `user_id` so only owner can mutate.
+- **Ownership checks in `crud/event.py`:**
+  - Owner or admin may update/delete: 403 otherwise, 404 if the event does not exist.
+  - Added attendees must belong to the **event owner** (403 otherwise), also when an admin edits. Those already on the event may stay whoever owns them: old imports left rows without `user_id`. On an event without an owner, the admin adds their own people.
+  - Concerts are scoped to the event being updated, to prevent hijacking.
+  - Everything is validated before a single commit. Same date + venue + owner: 409.
 
 ### Frontend gating
 
-- `EventForm.vue` / `EventList.vue`: `canEdit = isAdmin || event.user_id === user.id`.
-- `EventForm.vue`: if `?edit=true` in URL but not `canEdit`, forces back to view mode after loading.
-- `AppHeader.vue`: sign-out button hidden when `!user`.
-- Unauthenticated browsing skips attendee fetch in `EventForm.onMounted`.
+- `EventForm.vue`: `canEdit = isAdmin || event.user_id === user.id`. `?edit=true` is the only source of edit mode, and is removed when not `canEdit`.
+- `LibraryPage.vue`: add, edit and delete are hidden for guests.
+- Unauthenticated browsing skips the attendee fetch.
 
 ### Auth & admin endpoints
 
@@ -114,10 +145,13 @@ Router guard in `router/index.ts`: `public` → allow; else require auth; `admin
 |---|---|---|---|
 | POST | `/auth/login` | — | Returns JWT + user |
 | GET | `/auth/me` | yes | Current user |
-| PUT | `/auth/change-password` | yes | Change own pwd |
+| PUT | `/auth/change-password` | yes | Change own pwd; returns a new token |
+| GET/POST/DELETE | `/auth/keys` | yes | Own API keys; the key itself is only in the POST answer |
 | GET/POST | `/admin/users` | admin | List/create |
 | PUT | `/admin/users/{id}/password` | admin | Force reset |
-| DELETE | `/admin/users/{id}` | admin | (cannot delete self) |
+| DELETE | `/admin/users/{id}` | admin | 400 for self, or if the user still owns events or attendees linked to one; unlinked attendees are deleted too |
+| GET | `/transfer/export` | admin | CSV of own events |
+| POST | `/transfer/import?dry_run=true` | admin | CSV import; the dry run does the real import, then rolls back |
 
 ## Data model
 
@@ -125,8 +159,6 @@ Router guard in `router/index.ts`: `public` → allow; else require auth; `admin
 User ── Event ── Festival (optional, shared)
          ├── Venue ── City ── Country
          ├── Concert ── Artist ── Country (optional, shared)
-         │      ├── Photo
-         │      └── Video
          └── Attendees (M2M, private per user)
 ```
 
@@ -137,48 +169,86 @@ User ── Event ── Festival (optional, shared)
 | `cities` | id, name, country_id | unique (name, country_id); shared |
 | `artists` | id, name, country_id | name unique; country nullable; shared |
 | `venues` | id, name, city_id | unique (name, city_id); shared |
-| `festivals` | id, name, year | name unique; shared |
+| `festivals` | id, name, year | unique (name, year); shared. A database created earlier may still have unique (name): no migration exists |
 | `events` | id, name, event_date, comments, venue_id, festival_id, user_id | unique (event_date, venue_id, user_id) |
 | `event_attendees` | event_id, attendee_id | M2M |
 | `attendees` | id, firstname, lastname, user_id | unique (firstname, lastname, user_id) |
 | `concerts` | id, comments, setlist, i_played, event_id, artist_id | cascade with event |
-| `photos`, `videos` | id, path, concert_id | unique (path, concert_id) |
+| `api_keys` | id, name, key_hash, scope, user_id, created_at, last_used_at | SHA-256 of the key; deleted when revoked |
+| `api_log` | id, key_name, user_id, event_id, changes, created_at | changes made through /v1 |
+
+Tables are created by `create_all` at startup: there are no migrations, so a changed constraint does not reach an existing DB. Old databases may still contain `photos` / `videos` tables without a model: a row left there blocks deleting its concert, so check that they are empty and drop them.
 
 ## API
 
-**Response envelope** (`schemas/response.py`): `{ success, data, message? }`. Every GET/POST/PUT declares `response_model=ApiResponse[XxxResponse]`. DELETE exempt.
+**Response envelope** (`schemas/response.py`): `{ success, data, message? }`. Every GET/POST/PUT declares `response_model=ApiResponse[XxxResponse]`. DELETE exempt. Errors use the same envelope with `success: false` and a `message`, including 422.
 
 **Schemas:** `XxxResponse` omits back-refs to avoid circular serialization. `EventResponse` includes `user_id` (for frontend edit-gating).
 
 **Patterns:**
 - Use `joinedload` for nested relationships in CRUD.
-- `find_or_create` on country + city (case-insensitive). Frontend calls `countryService.findOrCreate` → `cityService.findOrCreate` → `venueService.create`.
+- Routes are plain `def` (sync SQLAlchemy runs in the thread pool).
+- Names are trimmed; blank → 422, duplicate ignoring case → 400 (`crud/names.py`, not SQLite `lower()`, which is ASCII-only).
+- Frontend calls `countryService.findOrCreate` → `cityService.findOrCreate` → `venueService.create`.
 - Routes for user-scoped entities pass `current_user.id` from `get_current_user` dependency.
+
+## API v1: driving the app from Claude
+
+Name-based operations under `https://concerts.mathieubon.com/api/v1` (`event_api.py`, `routes/v1.py`). **Use this, not the browser or the id-based routes, to read or change concerts.**
+
+- **Key:** created and revoked by the user in Profil → Clés API, shown once, stored hashed. Read it from `CONCERTS_API_KEY`; never print it or ask for it in the chat. Scopes: `read` < `write` < `delete`. A key only opens `/v1`, only on its owner's events, even for an admin.
+- **`GET /v1/events`**: `date`, `date_from`, `date_to`, `artist`, `venue`, `city`, `missing_setlist=true`, `limit` (20, max 500), `offset`. Returns `total` + `events`.
+- **`POST /v1/events`**: creates the event of that date and venue, or completes it. Never removes anything; sending it twice changes nothing. Returns `status` (`created` / `updated` / `unchanged`), `changes`, `warnings`, `event`.
+- **`DELETE /v1/events/{id}`** and **`/v1/events/{id}/concerts/{concert_id}`** (one artist): `delete` scope.
+- **`GET /auth/keys/log`** (user session, not a key): journal of the changes made with keys.
+
+```bash
+curl -sS https://concerts.mathieubon.com/api/v1/events -H "Authorization: Bearer $CONCERTS_API_KEY" \
+  -H "Content-Type: application/json" -d '{
+    "date": "2006-05-18", "venue": "La Laiterie", "dry_run": true,
+    "artists": [{"name": "Justice", "comment": "DJ set", "setlist": ["Song 1", "Song 2"], "i_played": false}]
+  }'
+```
+Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`, `name`, `comment`, `festival: {name, year}`, `attendees: ["Firstname Lastname"]`.
+
+- **Start with `dry_run: true`**, check `changes` and `warnings`, then send the same body without it.
+- **409 with `data.issues`:** nothing was written. `similar` → use a candidate's exact name, or list the new name in `confirm_new`; `ambiguous` → give the city or an id; `conflict` → the value is already filled in, `overwrite: true` replaces it; `missing` → add the field. Ask the user when the right choice is not obvious.
 
 ## Key patterns
 
-- **Dark theme:** `AppHeader` toggles `.dark` on `<html>`, saves to `localStorage`, live-follows `prefers-color-scheme`.
-- **Inline creation:** `VenueSelectOrCreate` / `ArtistSelectOrCreate` / `FestivalSelectOrCreate` / `AttendeeMultiSelect`. For `InputNumber` inside flex rows, use `input-class="!w-full"` (fixes Year field overflow on festival create).
-- **Row editing on entity pages:** `editMode="row"` + manual `editingRows` mgmt, merged action column with pencil/save/cancel/delete.
-- **Entity pages:** search + count + Add + inline add form + small DataTable + expandable rows (stat pills + events list).
-- **Mobile event card:** date inline with artist name (row 1); venue — city on row 2 spanning full width; festival badge on row 3.
-- **Accent-insensitive search:** `frontend/src/utils/search.ts` exports `normalize(s)` (NFD decompose + strip diacritics + lowercase). Used in `VenueSelectOrCreate`, `ArtistSelectOrCreate`, and `EventList` search.
-- **Infinite scroll (EventList):** all events loaded from API once, rendered 30 at a time via `displayedEvents = filtered.slice(0, displayCount)`. `IntersectionObserver` on a sentinel `<div>` increments `displayCount` by 30. `watch(filtered, ..., { flush: 'sync' })` resets count on filter change.
+- **UI language:** French, server messages included (they are shown as is in toasts).
+- **Dark theme:** `useTheme` toggles `.dark` on `<html>`, saves to `localStorage`, live-follows `prefers-color-scheme`. An inline script in `index.html` sets the class before the first paint.
+- **GET cache:** `services/api.ts` caches GET promises for 5 minutes (parallel calls share one request) and clears everything after any mutation, login or logout. Views just call the services.
+- **Events:** the list stays mounted while an event is open in the dialog above it, which keeps search, filters and scroll. Search, filters and order live in the URL.
+- **Inline creation:** `ArtistSelectOrCreate` / `VenueSelectOrCreate` / `FestivalSelectOrCreate` wrap `EntityPicker`; people use `AttendeeMultiSelect`.
+- **Entity pages:** each view passes a config (data, columns, form) to `LibraryPage`: one responsive list with sortable headers, expandable rows, add/edit form (`useRowEditing`, one draft at a time).
+- **Feedback:** `useNotify` for toasts, `useAsk` for confirmations. A failed save keeps the form open. In the event form, missing fields are shown inline (`FieldError`), and an open inline creation form blocks saving (`useNestedForms`).
+- **Touch sizes:** the Tailwind variant `touch:` (narrow screen or coarse pointer) gives controls their 44px, see `styles.css`.
+- **Stats:** the year and the filter live in the URL (`?annee=2019&scene=oui`).
+- **After a deploy:** a tab left open reloads the page when a lazy view's chunk is gone (`main.ts`).
+- **Accent-insensitive search:** `utils/search.ts` exports `normalize(s)` (NFD decompose + strip diacritics + lowercase).
+- **Infinite scroll:** everything is loaded once, filtered and sorted as a whole, then rendered 30 at a time by `useInfiniteScroll(items)`. Its sentinel must come after the list.
+- **Bundle:** `vite.config.ts` puts Vue and the PrimeVue base (core, theme) in their own chunks; Rollup splits the rest. Do not group all of `node_modules`: lazy views would lose their benefit.
+- **nginx cache:** `/assets/` (hashed names) is immutable for a year and a missing file is a 404; `index.html` is `no-cache`. A `location` with its own `add_header` must repeat the security headers.
 
-## CSV import
+## CSV import / export
 
-`concerts_db/data/concerts_import.csv` — one row per event, `artists` and `attendees` semicolon-separated.
+One format, implemented in `backend/src/csv_transfer.py`: UTF-8, one row per event.
 ```
-event_date,venue,city,country,artists,attendees,festival,comments
+event_date,event_name,venue,city,country,festival,artists,concert_comments,setlist,attendees,event_comments,festival_year,i_played
 ```
-~98 events imported (admin user) as of 2026-04-06.
+- **Lists** separated by `;`: `artists`, `concert_comments` and `setlist` (one entry per artist, same order), `attendees`, `i_played` (names of the artists played with). Setlist lines are separated by `|`.
+- **Escaping** inside lists: `\;`, `\|`, `\\`. `\ ` keeps a multi-word firstname together: `Jean\ Paul Dupont`.
+- **Required:** `event_date` (ISO), `venue`, `city`, `country`. A blank city or country is only accepted when all 13 columns are present, so that any export can be restored.
+- **Older layouts** are accepted, without unescaping: no `festival_year` / `i_played`, or `comments` instead of `event_comments`.
+- **`festival_year`:** blank means a festival without a year; if the column is absent, an existing edition is reused.
+- Events the owner already has (same date + venue), or that have no owner, are skipped. A bad row is reported and does not stop the others.
 
 ## Known gaps
 
-- No pagination on entity pages (ArtistsView, VenuesView, etc.) — EventList uses infinite scroll.
-- `models/address.py` unused.
 - World map / city heatmap: planned (add lat/lng, geocode Nominatim, Leaflet).
-- Automated backups: VPS cron exists; email/NAS delivery not implemented.
+- Backups stay on the VPS: no email/NAS delivery, no rotation, and the cron must be updated by hand (see Deploy).
+- No database migrations.
 
 ---
 
@@ -199,11 +269,11 @@ Doublon (2 billets même event) : suffixe `_b` sur le second.
 **Référence fiable : exporter le CSV complet depuis le VPS, pas l'API.**
 ```bash
 # Sur le VPS
-docker exec concerts_db-backend-1 uv run python src/scripts/export_csv.py
+docker exec concerts_db-backend-1 uv run python src/scripts/export_csv.py > ~/apps/concerts_db/backups/<fichier>.csv
 # Récupérer localement
 scp ubuntu@51.91.98.35:~/apps/concerts_db/backups/<fichier>.csv ~/SynologyDrive/Concerts/
 ```
-Format CSV : `event_date,event_name,venue,city,country,festival,artists,concert_comments,setlist,attendees,event_comments`  
+Format CSV : `event_date,event_name,venue,city,country,festival,artists,concert_comments,setlist,attendees,event_comments,festival_year,i_played`  
 Artistes séparés par `;`. Dates en ISO `YYYY-MM-DD`.
 
 > ⚠️ **Ne pas utiliser `GET /api/event/` via WebFetch** — liste tronquée par la limite de tokens, rate les events les plus anciens (tri par date desc, les pre-2012 coupés).

@@ -22,7 +22,7 @@ class Event(Base):
     festival: Mapped["Festival"] = relationship("Festival", back_populates="events")
 
     concerts: Mapped[List["Concert"]] = relationship(
-        "Concert", back_populates="event", cascade="all, delete-orphan"
+        "Concert", back_populates="event", cascade="all, delete-orphan", order_by="Concert.id"
     )
     attendees: Mapped[List["Attendee"]] = relationship(
         "Attendee", secondary="event_attendees", back_populates="events"

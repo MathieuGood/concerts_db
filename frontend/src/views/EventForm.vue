@@ -1,51 +1,61 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, computed, nextTick } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { useToast } from 'primevue/usetoast'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import DatePicker from 'primevue/datepicker'
 import InputText from 'primevue/inputtext'
 import Textarea from 'primevue/textarea'
 import Button from 'primevue/button'
 import ProgressSpinner from 'primevue/progressspinner'
-import VenueSelectOrCreate from '@/components/VenueSelectOrCreate.vue'
-import FestivalSelectOrCreate from '@/components/FestivalSelectOrCreate.vue'
-import ConcertRow from '@/components/ConcertRow.vue'
 import AttendeeMultiSelect from '@/components/AttendeeMultiSelect.vue'
-import { eventService, buildPayload } from '@/services/eventService'
+import ConcertRow from '@/components/ConcertRow.vue'
+import EventDetails from '@/components/EventDetails.vue'
+import FieldError from '@/components/FieldError.vue'
+import FestivalSelectOrCreate from '@/components/FestivalSelectOrCreate.vue'
+import LoadError from '@/components/LoadError.vue'
+import VenueSelectOrCreate from '@/components/VenueSelectOrCreate.vue'
+import { upsert } from '@/components/library/helpers'
+import { ApiError } from '@/services/api'
+import { eventService, buildPayload, toIsoDate } from '@/services/eventService'
 import { venueService } from '@/services/venueService'
 import { festivalService } from '@/services/festivalService'
 import { artistService } from '@/services/artistService'
 import { attendeeService } from '@/services/attendeeService'
+import { useAsk } from '@/composables/useAsk'
 import { useAuth } from '@/composables/useAuth'
-import { isLoggedIn } from '@/services/authService'
+import { provideNestedForms } from '@/composables/useNestedForms'
+import { useGoBack } from '@/composables/useGoBack'
+import { useNotify } from '@/composables/useNotify'
 import type { Venue } from '@/models/Venue'
 import type { Festival } from '@/models/Festival'
 import type { Artist } from '@/models/Artist'
 import type { Attendee } from '@/models/Attendee'
 import type { ConcertFormData, Event } from '@/models/Event'
 
+/** Content of the event dialog. `eventId` is null for a new event. */
+const props = defineProps<{
+  eventId: number | null
+  /** Updates the list behind the dialog, when a change ends after the dialog was closed. */
+  refreshList: () => Promise<void>
+}>()
+
 const route = useRoute()
 const router = useRouter()
-const toast = useToast()
+const notify = useNotify()
+const ask = useAsk()
+const goBack = useGoBack()
 const { user, isAdmin } = useAuth()
-const canEdit = computed(() => isAdmin.value || (!!eventData.value && eventData.value.user_id === user.value?.id))
+const nestedForms = provideNestedForms()
 
-const isEdit = computed(() => !!route.params.id)
-const eventId = computed(() => Number(route.params.id))
+const eventData = shallowRef<Event | null>(null)
 
-// View vs edit mode — new events always start in edit mode; ?edit=true forces edit mode
-const isEditMode = ref(!route.params.id || route.query.edit === 'true')
+const isOwner = computed(() => !!user.value && eventData.value?.user_id === user.value.id)
+/** People are private: an admin can only keep or remove those of another owner. Old events have no owner. */
+const canAddPeople = computed(() => props.eventId === null || isOwner.value || eventData.value?.user_id === null)
+const canEdit = computed(() => !!user.value && (props.eventId === null || isAdmin.value || isOwner.value))
+// The URL is the only source of the edit mode: a reload or a shared link opens the same thing.
+const isEditMode = computed(() => props.eventId === null || (route.query.edit === 'true' && canEdit.value))
 
-// Full event data for view mode
-const eventData = ref<Event | null>(null)
-
-// Reference data
-const venues = ref<Venue[]>([])
-const festivals = ref<Festival[]>([])
-const artists = ref<Artist[]>([])
-const attendees = ref<Attendee[]>([])
-
-// Form state
+// ── Form state ────────────────────────────────────────────────────────────────
 const form = reactive({
   name: '',
   event_date: null as Date | null,
@@ -56,393 +66,431 @@ const form = reactive({
   concerts: [] as ConcertFormData[],
 })
 
+let nextKey = 0
+function newConcert(): ConcertFormData {
+  return { key: nextKey++, id: null, artist_id: null, comments: '', setlist: '', i_played: false }
+}
+
+/** Puts the form back to the loaded event, or to an empty one. */
+function resetForm() {
+  const event = eventData.value
+  Object.assign(form, {
+    name: event?.name ?? '',
+    event_date: event ? new Date(`${event.event_date}T00:00:00`) : null,
+    comments: event?.comments ?? '',
+    venue_id: event?.venue_id ?? null,
+    festival_id: event?.festival_id ?? null,
+    attendees_ids: event?.attendees?.map((a) => a.id) ?? [],
+    concerts: event
+      ? event.concerts.map((c) => ({
+          key: nextKey++,
+          id: c.id,
+          artist_id: c.artist_id,
+          comments: c.comments ?? '',
+          setlist: c.setlist ?? '',
+          i_played: c.i_played ?? false,
+        }))
+      : [newConcert()],
+  })
+  pristine = serialize()
+}
+
+function serialize(): string {
+  return JSON.stringify({ ...form, attendees_ids: [...form.attendees_ids].sort((a, b) => a - b) })
+}
+let pristine = serialize()
+let finished = false // created or deleted: nothing left to lose
+const hasChanges = () =>
+  isEditMode.value && !finished && (nestedForms.open.value.size > 0 || serialize() !== pristine)
+
+/** Renaming from a picker is saved at once: the event shown after "Annuler" must follow. */
+function patchEvent(change: (event: Event) => Partial<Event>) {
+  if (eventData.value) eventData.value = { ...eventData.value, ...change(eventData.value) }
+}
+function onVenueSaved(venue: Venue) {
+  venues.value = upsert(venues.value, venue)
+  patchEvent((e) => (e.venue_id === venue.id ? { venue } : {}))
+}
+function onFestivalSaved(festival: Festival) {
+  festivals.value = upsert(festivals.value, festival)
+  patchEvent((e) => (e.festival_id === festival.id ? { festival } : {}))
+}
+function onArtistSaved(artist: Artist) {
+  artists.value = upsert(artists.value, artist)
+  patchEvent((e) => ({ concerts: e.concerts.map((c) => (c.artist_id === artist.id ? { ...c, artist } : c)) }))
+}
+
+// ── Loading ───────────────────────────────────────────────────────────────────
+const venues = shallowRef<Venue[]>([])
+const festivals = shallowRef<Festival[]>([])
+const artists = shallowRef<Artist[]>([])
+const attendees = shallowRef<Attendee[]>([])
+
 const loading = ref(true)
-const saving = ref(false)
-const deleting = ref(false)
-const showAttendees = ref(false)
-const datePickerRef = ref<any>(null)
+const loadError = ref('')
+const notFound = ref(false)
+
+/** Lists offered by the form; reading an event does not need them. */
+async function loadReferences() {
+  const [allVenues, allFestivals, allArtists, people] = await Promise.all([
+    venueService.getAll(),
+    festivalService.getAll(),
+    artistService.getAll(),
+    canAddPeople.value ? attendeeService.getAll() : [],
+  ])
+  venues.value = allVenues
+  festivals.value = allFestivals
+  artists.value = allArtists
+  // Those already on the event may not be ours
+  attendees.value = (eventData.value?.attendees ?? []).reduce(upsert, people)
+}
+
+async function load() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    if (props.eventId !== null) {
+      eventData.value = await eventService.getOne(props.eventId)
+      if (route.query.edit && !canEdit.value) leaveEditMode()
+    }
+    if (isEditMode.value) await loadReferences()
+    resetForm()
+  } catch (e: unknown) {
+    notFound.value = e instanceof ApiError && e.status === 404
+    loadError.value = e instanceof Error ? e.message : 'Erreur inconnue.'
+    if (!notFound.value) notify.error('Chargement impossible', e)
+  } finally {
+    loading.value = false
+  }
+  if (props.eventId === null && !isTouch) {
+    await nextTick()
+    datePickerRef.value?.$el.querySelector('input')?.focus()
+  }
+}
+onMounted(load)
+
+// ── Edit mode ─────────────────────────────────────────────────────────────────
+const rootRef = ref<HTMLElement | null>(null)
+const opening = ref(false)
+
+// The dialog can be closed while a request is running: its answer must not navigate any more.
+let isOpen = true
+onUnmounted(() => { isOpen = false })
+
+async function startEdit() {
+  opening.value = true
+  try {
+    await loadReferences()
+    if (!isOpen) return
+    resetForm()
+    await router.replace({ query: { edit: 'true' } })
+  } catch (e: unknown) {
+    notify.error('Chargement impossible', e)
+  } finally {
+    opening.value = false
+  }
+}
+
+function leaveEditMode() {
+  return router.replace({ query: {} })
+}
+
+watch(isEditMode, (editing) => {
+  if (!editing) resetForm()
+  attempted.value = false
+  rootRef.value?.parentElement?.scrollTo(0, 0) // the dialog content is what scrolls
+}, { flush: 'post' })
+
+let question: AbortController | null = null
+async function askHere(options: Parameters<typeof ask>[0]) {
+  const current = (question = new AbortController())
+  const accepted = await ask({ ...options, signal: current.signal })
+  if (question === current) question = null
+  return accepted
+}
+
+async function confirmDiscard(): Promise<boolean> {
+  if (question) {
+    // Browser back while a question is open: it only closes the question, as a phone user expects.
+    // The router undoes a refused "back" with history.go(): if the question came from a first one,
+    // wait until that is done, or the browser would merge both steps.
+    const undone = new Promise((resolve) => {
+      window.addEventListener('popstate', resolve, { once: true })
+      setTimeout(resolve, 200)
+    })
+    question.abort()
+    await undone
+    return false
+  }
+  if (!hasChanges()) return true
+  return askHere({
+    header: 'Abandonner les modifications ?',
+    message: 'Vos modifications ne sont pas enregistrées.',
+    acceptLabel: 'Abandonner',
+    rejectLabel: 'Continuer la saisie',
+    danger: true,
+  })
+}
+
+// Every way out goes through the router: cancel, close, browser back.
+onBeforeRouteLeave(confirmDiscard)
+onBeforeRouteUpdate((to, from) => {
+  const staysInForm = to.path === from.path && to.query.edit === from.query.edit
+  return staysInForm || confirmDiscard()
+})
+
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  if (hasChanges()) e.preventDefault()
+}
 
 function onKeyDown(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && isEditMode.value) {
     e.preventDefault()
     save()
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeyDown))
-onUnmounted(() => window.removeEventListener('keydown', onKeyDown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('beforeunload', onBeforeUnload)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+})
 
-function newConcert(): ConcertFormData {
-  return { id: null, artist_id: null, comments: '', setlist: '', i_played: false }
+// ── Date field ────────────────────────────────────────────────────────────────
+// Phones and tablets have a better date picker than ours.
+const isTouch = window.matchMedia('(pointer: coarse)').matches
+const datePickerRef = ref<{ $el: HTMLElement } | null>(null)
+const nativeDate = computed({
+  get: () => (form.event_date ? toIsoDate(form.event_date) : ''),
+  set: (iso: string) => { form.event_date = iso ? new Date(`${iso}T00:00:00`) : null },
+})
+
+// ── Saving ────────────────────────────────────────────────────────────────────
+const saving = ref(false)
+const deleting = ref(false)
+
+// Errors show up under their field after a first attempt, and go away as soon as they are corrected.
+const attempted = ref(false)
+const errors = computed(() => ({
+  date: attempted.value && !form.event_date ? 'Indiquez la date.' : null,
+  venue: attempted.value && !form.venue_id ? 'Choisissez la salle.' : null,
+  concerts: attempted.value && !form.concerts.length ? 'Ajoutez au moins un artiste.' : null,
+}))
+function artistError(concert: ConcertFormData) {
+  if (!attempted.value || concert.artist_id) return null
+  return form.concerts.length > 1 ? 'Choisissez un artiste ou retirez la ligne.' : 'Choisissez un artiste.'
 }
 
-function addConcert() {
-  form.concerts.push(newConcert())
-}
-
-function removeConcert(index: number) {
-  form.concerts.splice(index, 1)
-}
-
-function validate(): string | null {
-  if (!form.event_date) return 'Date is required.'
-  if (!form.venue_id) return 'Venue is required.'
-  if (form.concerts.length === 0) return 'Add at least one concert.'
-  if (form.concerts.some((c) => !c.artist_id)) return 'All concerts must have an artist.'
-  return null
+/** Shows what prevents saving, if anything. */
+async function validate(): Promise<boolean> {
+  attempted.value = true
+  nestedForms.blocking.value = nestedForms.open.value.size > 0
+  await nextTick()
+  const firstError = rootRef.value?.querySelector('[data-field-error]')
+  firstError?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  return !firstError
 }
 
 async function save() {
-  const error = validate()
-  if (error) {
-    toast.add({ severity: 'warn', summary: 'Validation', detail: error, life: 4000 })
-    return
-  }
+  if (!isEditMode.value || !canEdit.value) return
+  if (loading.value || loadError.value || saving.value || deleting.value) return
+  if (!(await validate())) return
 
   saving.value = true
   try {
-    const payload = buildPayload({
-      ...form,
-      event_date: form.event_date!,
-      venue_id: form.venue_id!,
-    })
-
-    if (isEdit.value) {
-      await eventService.update(eventId.value, payload)
-      toast.add({ severity: 'success', summary: 'Saved', detail: 'Event updated.', life: 3000 })
-      goBack()
-    } else {
+    const payload = buildPayload({ ...form, event_date: form.event_date!, venue_id: form.venue_id! })
+    if (props.eventId === null) {
       await eventService.create(payload)
-      toast.add({ severity: 'success', summary: 'Created', detail: 'Event created.', life: 3000 })
-      goBack()
+      finished = true
+      notify.success('Concert ajouté')
+      if (isOpen) goBack()
+      else await props.refreshList()
+    } else {
+      eventData.value = await eventService.update(props.eventId, payload)
+      pristine = serialize()
+      notify.success('Concert enregistré')
+      if (isOpen) await leaveEditMode()
+      else await props.refreshList()
     }
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : 'An error occurred.'
-    toast.add({ severity: 'error', summary: 'Error', detail: msg, life: 5000 })
+    notify.error('Enregistrement impossible', e)
   } finally {
     saving.value = false
   }
 }
 
 async function deleteEvent() {
-  if (!confirm('Delete this event? This cannot be undone.')) return
+  if (props.eventId === null || deleting.value || saving.value) return
+  const accepted = await askHere({
+    header: 'Supprimer ce concert ?',
+    message: 'Cette action est définitive.',
+    acceptLabel: 'Supprimer',
+    danger: true,
+  })
+  if (!accepted) return
   deleting.value = true
   try {
-    await eventService.delete(eventId.value)
-    toast.add({ severity: 'info', summary: 'Deleted', detail: 'Event deleted.', life: 3000 })
-    goBack()
+    await eventService.delete(props.eventId)
+    finished = true
+    notify.success('Concert supprimé')
+    if (isOpen) goBack()
+    else await props.refreshList()
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : 'An error occurred.'
-    toast.add({ severity: 'error', summary: 'Error', detail: msg, life: 5000 })
+    notify.error('Suppression impossible', e)
   } finally {
     deleting.value = false
   }
 }
-
-function goBack() {
-  if (window.history.length > 1) router.back()
-  else router.push('/')
-}
-
-function formatDate(dateStr: string): string {
-  return new Date(dateStr + 'T00:00:00').toLocaleDateString('fr-FR', {
-    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-  })
-}
-
-const viewTitle = computed(() => {
-  if (!eventData.value) return ''
-  if (eventData.value.name) return eventData.value.name
-  return eventData.value.concerts.map(c => c.artist?.name).filter(Boolean).join(', ') || '—'
-})
-
-onMounted(async () => {
-  const [v, f, a, att] = await Promise.all([
-    venueService.getAll(),
-    festivalService.getAll(),
-    artistService.getAll(),
-    isLoggedIn() ? attendeeService.getAll() : Promise.resolve([]),
-  ])
-  venues.value = v
-  festivals.value = f
-  artists.value = a
-  attendees.value = att
-
-  if (isEdit.value) {
-    const event = await eventService.getOne(eventId.value)
-    eventData.value = event
-    form.name = event.name ?? ''
-    form.event_date = new Date(event.event_date + 'T00:00:00')
-    form.comments = event.comments
-    form.venue_id = event.venue_id
-    form.festival_id = event.festival_id ?? null
-    form.attendees_ids = event.attendees?.map((a) => a.id) ?? []
-    form.concerts = event.concerts.map((c) => ({
-      id: c.id,
-      artist_id: c.artist_id,
-      comments: c.comments,
-      setlist: c.setlist ?? '',
-      i_played: c.i_played ?? false,
-    }))
-    if (form.attendees_ids.length > 0) showAttendees.value = true
-    if (!canEdit.value) isEditMode.value = false
-  } else {
-    addConcert()
-  }
-
-  loading.value = false
-  if (!isEdit.value) {
-    nextTick(() => {
-      const input = datePickerRef.value?.$el?.querySelector('input') as HTMLInputElement | null
-      input?.focus()
-    })
-  }
-})
-
-defineExpose({ isEditMode })
 </script>
 
 <template>
-  <div class="space-y-6 pt-4">
-
-    <div v-if="loading" class="flex justify-center py-16">
-      <ProgressSpinner style="width: 40px; height: 40px" />
+  <div ref="rootRef" class="min-h-full flex flex-col">
+    <!-- Top bar: the form has its own way out at the bottom -->
+    <div
+      v-if="!isEditMode || loading || loadError"
+      class="flex items-center justify-between px-2 sm:px-4 pt-[calc(env(safe-area-inset-top)+0.5rem)] sm:pt-4"
+    >
+      <Button icon="pi pi-times" text rounded severity="secondary" aria-label="Fermer" @click="goBack" />
+      <Button
+        v-if="canEdit && eventData && !loading && !loadError"
+        label="Modifier"
+        icon="pi pi-pencil"
+        text
+        size="small"
+        :loading="opening"
+        @click="startEdit"
+      />
     </div>
 
+    <div v-if="loading" class="flex-1 flex items-center justify-center py-24">
+      <ProgressSpinner class="size-10!" aria-label="Chargement" />
+    </div>
+
+    <div v-else-if="notFound" class="text-center py-16 px-4 space-y-4">
+      <div>
+        <p class="font-medium">Ce concert est introuvable</p>
+        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">Il a peut-être été supprimé.</p>
+      </div>
+      <Button label="Voir les concerts" size="small" @click="router.replace('/')" />
+    </div>
+
+    <LoadError v-else-if="loadError" :message="loadError" @retry="load" />
+
+    <EventDetails v-else-if="!isEditMode && eventData" :event="eventData" class="px-5 sm:px-8 pt-3 pb-10" />
+
     <template v-else>
+      <div class="flex-1 px-5 sm:px-8 pt-[calc(env(safe-area-inset-top)+1.5rem)] sm:pt-8 pb-10 space-y-6">
+        <h1 class="text-2xl font-semibold tracking-tight">{{ eventId === null ? 'Nouveau concert' : 'Modifier le concert' }}</h1>
 
-      <!-- ═══════════════════════════════════════════════════════════════════ -->
-      <!-- VIEW MODE                                                           -->
-      <!-- ═══════════════════════════════════════════════════════════════════ -->
-      <template v-if="!isEditMode && eventData">
-
-        <!-- Header -->
-        <div class="flex items-center gap-3 pt-2">
-          <Button icon="pi pi-arrow-left" text size="small" aria-label="Back" @click="goBack()" />
-          <h1 class="text-xl font-bold text-gray-900 dark:text-gray-100 flex-1 truncate">
-            {{ viewTitle }}
-          </h1>
-          <Button
-            v-if="canEdit"
-            icon="pi pi-pencil"
-            text
-            size="small"
-            severity="secondary"
-            aria-label="Edit"
-            @click="isEditMode = true"
+        <div>
+          <label for="event-date" class="form-label">Date</label>
+          <InputText v-if="isTouch" id="event-date" v-model="nativeDate" type="date" fluid :invalid="!!errors.date" class="appearance-none" />
+          <DatePicker
+            v-else
+            ref="datePickerRef"
+            v-model="form.event_date"
+            input-id="event-date"
+            date-format="dd/mm/yy"
+            placeholder="jj/mm/aaaa"
+            show-icon
+            :show-on-focus="false"
+            :invalid="!!errors.date"
+            fluid
           />
+          <FieldError :message="errors.date" />
         </div>
 
-        <!-- Date / Venue / Festival / Comments -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 divide-y divide-gray-100 dark:divide-gray-800">
-          <div class="flex items-center gap-3 px-4 py-3">
-            <i class="pi pi-calendar text-gray-400 text-sm w-4 shrink-0" />
-            <span class="text-sm text-gray-800 dark:text-gray-200 capitalize">
-              {{ formatDate(eventData.event_date) }}
-            </span>
-          </div>
-          <div class="flex items-center gap-3 px-4 py-3">
-            <i class="pi pi-building text-gray-400 text-sm w-4 shrink-0" />
-            <span class="text-sm text-gray-800 dark:text-gray-200">
-              {{ eventData.venue?.name }}
-              <span v-if="eventData.venue?.city?.name" class="text-gray-400"> · {{ eventData.venue.city.name }}</span>
-              <span v-if="eventData.venue?.city?.country?.name" class="text-gray-400"> · {{ eventData.venue.city.country.name }}</span>
-            </span>
-          </div>
-          <div v-if="eventData.festival" class="flex items-center gap-3 px-4 py-3">
-            <i class="pi pi-ticket text-gray-400 text-sm w-4 shrink-0" />
-            <span class="text-sm badge-d-red px-2 py-0.5 rounded-full">
-              {{ eventData.festival.name }}{{ eventData.festival.year ? ` ${eventData.festival.year}` : '' }}
-            </span>
-          </div>
-          <div v-if="eventData.comments" class="flex items-start gap-3 px-4 py-3">
-            <i class="pi pi-comment text-gray-400 text-sm w-4 shrink-0 mt-0.5" />
-            <p class="flex-1 min-w-0 text-sm text-gray-600 dark:text-gray-400 whitespace-pre-line break-words">{{ eventData.comments }}</p>
-          </div>
-        </section>
-
-        <!-- Concerts -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <div class="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-            <h2 class="font-semibold text-gray-900 dark:text-gray-100">
-              Concerts <span class="text-gray-400 font-normal text-sm">({{ eventData.concerts.length }})</span>
-            </h2>
-          </div>
-          <div
-            v-for="concert in eventData.concerts"
-            :key="concert.id"
-            class="px-4 py-3 border-b border-gray-50 dark:border-gray-800/50 last:border-0"
-          >
-            <div class="flex items-center gap-2">
-              <i v-if="concert.i_played" class="pi pi-microphone text-amber-500 text-xs" />
-              <span class="text-sm font-medium text-gray-900 dark:text-gray-100">
-                {{ concert.artist?.name ?? '—' }}
-              </span>
-            </div>
-            <p v-if="concert.comments" class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-              {{ concert.comments }}
-            </p>
-            <pre v-if="concert.setlist" class="text-xs text-gray-400 mt-1 whitespace-pre-wrap font-mono">{{ concert.setlist }}</pre>
-          </div>
-        </section>
-
-        <!-- Attendees -->
-        <section
-          v-if="eventData.attendees && eventData.attendees.length > 0"
-          class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4"
-        >
-          <h2 class="font-semibold text-gray-900 dark:text-gray-100 mb-3">
-            Attendees
-            <span class="text-gray-400 font-normal text-sm">({{ eventData.attendees.length }})</span>
-          </h2>
-          <div class="flex flex-wrap gap-2">
-            <span
-              v-for="attendee in eventData.attendees"
-              :key="attendee.id"
-              class="text-xs px-2.5 py-1 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300"
-            >
-              {{ attendee.firstname }} {{ attendee.lastname }}
-            </span>
-          </div>
-        </section>
-
-      </template>
-
-      <!-- ═══════════════════════════════════════════════════════════════════ -->
-      <!-- EDIT MODE                                                           -->
-      <!-- ═══════════════════════════════════════════════════════════════════ -->
-      <template v-else>
-
-        <!-- Header -->
-        <div class="flex items-center gap-3">
-          <Button
-            icon="pi pi-arrow-left"
-            text
-            size="small"
-            aria-label="Back"
-            @click="isEdit ? (isEditMode = false) : goBack()"
-          />
-          <h1 class="text-xl font-bold text-gray-900 dark:text-gray-100">
-            {{ isEdit ? 'Edit Event' : 'New Event' }}
-          </h1>
+        <div>
+          <span class="form-label">Salle</span>
+          <VenueSelectOrCreate v-model="form.venue_id" :venues="venues" :invalid="!!errors.venue" @saved="onVenueSaved" />
+          <FieldError :message="errors.venue" />
         </div>
 
-        <!-- Date + Name -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 space-y-4">
-          <div>
-            <label class="form-label">Date *</label>
-            <DatePicker
-              ref="datePickerRef"
-              v-model="form.event_date"
-              date-format="dd/mm/yy"
-              :show-icon="true"
-              :show-button-bar="true"
-              class="w-full"
-              input-class="w-full"
+        <div>
+          <span class="form-label">Artistes</span>
+          <div class="divide-y divide-gray-100 dark:divide-gray-800 -mt-3">
+            <ConcertRow
+              v-for="(concert, i) in form.concerts"
+              :key="concert.key"
+              v-model="form.concerts[i]!"
+              :artists="artists"
+              :removable="form.concerts.length > 1"
+              :error="artistError(concert)"
+              @remove="form.concerts.splice(i, 1)"
+              @artist-saved="onArtistSaved"
             />
           </div>
-          <div>
-            <label class="form-label">Event Name</label>
-            <InputText v-model="form.name" class="w-full" />
-          </div>
-          <div>
-            <label class="form-label">Comments</label>
-            <Textarea v-model="form.comments" rows="3" auto-resize class="w-full" />
-          </div>
-        </section>
-
-        <!-- Venue -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 space-y-2">
-          <label class="form-label">Venue *</label>
-          <VenueSelectOrCreate
-            v-model="form.venue_id"
-            :venues="venues"
-            @venue-created="venues.push($event)"
-            @venue-updated="venues = venues.map(v => v.id === $event.id ? $event : v)"
+          <Button
+            icon="pi pi-plus"
+            label="Ajouter un artiste"
+            size="small"
+            severity="secondary"
+            class="mt-1"
+            @click="form.concerts.push(newConcert())"
           />
-        </section>
+          <FieldError :message="errors.concerts" />
+        </div>
 
-        <!-- Festival -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4 space-y-2">
-          <label class="form-label">Festival</label>
+        <div>
+          <span class="form-label">Avec <span class="form-hint">(facultatif)</span></span>
+          <AttendeeMultiSelect
+            v-model="form.attendees_ids"
+            :attendees="attendees"
+            :can-create="canAddPeople"
+            @created="attendees = upsert(attendees, $event)"
+          />
+        </div>
+
+        <div>
+          <span class="form-label">Festival <span class="form-hint">(facultatif)</span></span>
           <FestivalSelectOrCreate
             v-model="form.festival_id"
             :festivals="festivals"
-            @festival-created="festivals.push($event)"
-            @festival-updated="festivals = festivals.map(f => f.id === $event.id ? $event : f)"
-          />
-        </section>
-
-        <!-- Concerts -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <div class="flex items-center justify-between px-4 py-3 border-b border-gray-100 dark:border-gray-800">
-            <h2 class="font-semibold text-gray-900 dark:text-gray-100">
-              Concerts <span class="text-gray-400 font-normal text-sm">({{ form.concerts.length }})</span>
-            </h2>
-          </div>
-          <div v-if="form.concerts.length === 0" class="text-sm text-gray-400 text-center py-6 px-4">
-            No concerts yet — add at least one.
-          </div>
-          <ConcertRow
-            v-for="(concert, i) in form.concerts"
-            :key="i"
-            v-model="form.concerts[i]!"
-            :index="i"
-            :artists="artists"
-            @remove="removeConcert(i)"
-            @artist-created="artists.push($event)"
-            @artist-updated="artists = artists.map(a => a.id === $event.id ? $event : a)"
-          />
-          <div class="px-3 py-2 border-t border-gray-100 dark:border-gray-800">
-            <Button icon="pi pi-plus" label="Add concert" size="small" text @click="addConcert" />
-          </div>
-        </section>
-
-        <!-- Attendees (collapsible) -->
-        <section class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <button
-            class="w-full flex items-center justify-between text-left"
-            @click="showAttendees = !showAttendees"
-          >
-            <span class="form-label mb-0">
-              Attendees
-              <span v-if="form.attendees_ids.length" class="text-d-yellow font-semibold ml-1">
-                ({{ form.attendees_ids.length }})
-              </span>
-            </span>
-            <i :class="['pi text-gray-400', showAttendees ? 'pi-chevron-up' : 'pi-chevron-down']" />
-          </button>
-          <div v-if="showAttendees" class="mt-3">
-            <AttendeeMultiSelect
-              v-model="form.attendees_ids"
-              :attendees="attendees"
-              @attendee-created="attendees.push($event)"
-            />
-          </div>
-        </section>
-
-        <!-- Actions -->
-        <div class="flex gap-3 pt-2 pb-8">
-          <Button
-            label="Save"
-            icon="pi pi-check"
-            :loading="saving"
-            class="flex-1"
-            @click="save"
-          />
-          <Button
-            v-if="isEdit"
-            icon="pi pi-trash"
-            severity="danger"
-            outlined
-            :loading="deleting"
-            aria-label="Delete event"
-            @click="deleteEvent"
+            @saved="onFestivalSaved"
           />
         </div>
 
-      </template>
+        <div>
+          <label for="event-name" class="form-label">Nom de la soirée <span class="form-hint">(facultatif)</span></label>
+          <InputText id="event-name" v-model="form.name" fluid autocomplete="off" />
+        </div>
 
+        <div>
+          <label for="event-comments" class="form-label">Commentaire <span class="form-hint">(facultatif)</span></label>
+          <Textarea id="event-comments" v-model="form.comments" rows="3" auto-resize fluid />
+        </div>
+
+        <div v-if="eventId !== null" class="pt-6 border-t border-gray-100 dark:border-gray-800">
+          <Button
+            icon="pi pi-trash"
+            label="Supprimer ce concert"
+            severity="danger"
+            text
+            size="small"
+            class="-ml-2"
+            :loading="deleting"
+            :disabled="saving"
+            @click="deleteEvent"
+          />
+        </div>
+      </div>
+
+      <div
+        class="sticky bottom-0 z-10 flex sm:justify-end gap-3 px-5 sm:px-8 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800"
+      >
+        <Button
+          label="Annuler"
+          severity="secondary"
+          text
+          class="max-sm:flex-1"
+          :disabled="saving"
+          @click="eventId === null ? goBack() : leaveEditMode()"
+        />
+        <Button label="Enregistrer" class="max-sm:flex-1" :loading="saving" :disabled="deleting" @click="save" />
+      </div>
     </template>
   </div>
 </template>
@@ -451,6 +499,10 @@ defineExpose({ isEditMode })
 @reference "../assets/styles.css";
 
 .form-label {
-  @apply block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1;
+  @apply block mb-1.5 text-sm font-medium;
+}
+
+.form-hint {
+  @apply font-normal text-gray-500 dark:text-gray-400;
 }
 </style>

@@ -17,7 +17,7 @@ export interface EventPayload {
   }[]
 }
 
-function formatDate(date: Date): string {
+export function toIsoDate(date: Date): string {
   const y = date.getFullYear()
   const m = String(date.getMonth() + 1).padStart(2, '0')
   const d = String(date.getDate()).padStart(2, '0')
@@ -37,7 +37,7 @@ export function buildPayload(
 ): EventPayload {
   return {
     name: formData.name || undefined,
-    event_date: formatDate(formData.event_date),
+    event_date: toIsoDate(formData.event_date),
     comments: formData.comments,
     venue_id: formData.venue_id,
     festival_id: formData.festival_id ?? undefined,

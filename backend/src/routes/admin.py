@@ -32,6 +32,6 @@ def reset_user_password(user_id: int, body: ResetPasswordRequest, _: User = Depe
 def delete_user(user_id: int, current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
     if user_id == current_user.id:
         from fastapi import HTTPException
-        raise HTTPException(status_code=400, detail="Cannot delete your own account.")
+        raise HTTPException(status_code=400, detail="Vous ne pouvez pas supprimer votre propre compte.")
     result = user_crud.delete(db, user_id)
     return ApiResponse(success=True, data=None, message=result["message"])

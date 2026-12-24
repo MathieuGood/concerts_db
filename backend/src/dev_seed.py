@@ -37,14 +37,18 @@ def seed_if_requested() -> None:
 
     csv_path = _latest_csv(DATASET_DIR)
     if csv_path is None:
-        print(f"[dev_seed] DEV=true mais aucun CSV dans dataset/ — skip")
+        print("[dev_seed] DEV=true mais aucun CSV dans dataset/ — skip")
         return
 
     print(f"[dev_seed] dataset/ détecté → réinitialisation DB depuis {csv_path.name}")
 
-    # Reset complet de la DB
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
+    # Reset complet de la DB, sans clés étrangères : une vieille table hors modèles
+    # (photos, videos) peut encore référencer celles qu'on supprime.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        Base.metadata.drop_all(connection)
+        Base.metadata.create_all(connection)
+        connection.commit()
 
     # Création du compte admin dev
     db = SessionLocal()
@@ -57,11 +61,13 @@ def seed_if_requested() -> None:
         )
         db.add(user)
         db.commit()
-        db.refresh(user)
-        user_id = user.id
         print(f"[dev_seed] Admin créé : {DEV_EMAIL} / {DEV_PASSWORD}")
     finally:
         db.close()
 
-    import_csv(csv_path, user_id=user_id)
-    print(f"[dev_seed] Seed terminé.")
+    try:
+        import_csv(csv_path, user_email=DEV_EMAIL)
+    except SystemExit as e:  # CSV illisible : on démarre quand même, avec une DB vide
+        print(f"[dev_seed] {e}")
+        return
+    print("[dev_seed] Seed terminé.")

@@ -1,4 +1,5 @@
-from typing import List, Optional
+from datetime import date
+from typing import Iterable, List, Optional
 from models.artist import Artist
 from models.city import City
 from models.concert import Concert
@@ -6,6 +7,8 @@ from models.festival import Festival
 from models.attendee import Attendee
 from models.event import Event
 from models.venue import Venue
+from models.user import User
+from schemas.concert import ConcertCreate
 from schemas.event import EventCreate
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -38,8 +41,7 @@ def get(db: Session, event_id: int, user_id: Optional[int] = None) -> Event:
         q = q.filter(Event.user_id == user_id)
     event = q.first()
     if not event:
-        raise HTTPException(status_code=404, detail=f"Event with ID {event_id} not found.")
-    event.concerts = sorted(event.concerts, key=lambda c: c.id)
+        raise HTTPException(status_code=404, detail=f"Concert {event_id} introuvable.")
     return event
 
 
@@ -47,136 +49,117 @@ def get_all(db: Session, user_id: Optional[int] = None) -> List[Event]:
     q = _list_query(db)
     if user_id is not None:
         q = q.filter(Event.user_id == user_id)
-    return q.order_by(Event.event_date.desc()).all()
+    return q.order_by(Event.event_date.desc(), Event.id.desc()).all()
+
+
+def _get_editable(db: Session, event_id: int, user: User) -> Event:
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=404, detail=f"Concert {event_id} introuvable.")
+    if not can_access(event, user):
+        raise HTTPException(status_code=403, detail="Ce concert appartient à un autre utilisateur.")
+    return event
+
+
+def can_access(event: Event, user: Optional[User]) -> bool:
+    """Whether the user may edit the event and see its private fields."""
+    return user is not None and (user.is_admin or event.user_id == user.id)
+
+
+def _load_attendees(
+    db: Session, event: EventCreate, owner_id: int, linked: Iterable[Attendee] = ()
+) -> List[Attendee]:
+    """Check that everything the payload refers to exists, and return its attendees.
+
+    Attendees must belong to `owner_id`, except those already `linked` to the event: old imports
+    created some without an owner.
+    """
+    if not db.get(Venue, event.venue_id):
+        raise HTTPException(status_code=404, detail=f"Salle {event.venue_id} introuvable.")
+    if event.festival_id is not None and not db.get(Festival, event.festival_id):
+        raise HTTPException(status_code=404, detail=f"Festival {event.festival_id} introuvable.")
+
+    artist_ids = {c.artist_id for c in event.concerts}
+    known = {row.id for row in db.query(Artist.id).filter(Artist.id.in_(artist_ids))}
+    if artist_ids - known:
+        raise HTTPException(status_code=404, detail=f"Artiste {min(artist_ids - known)} introuvable.")
+
+    attendee_ids = set(event.attendees_ids or [])
+    kept = [a for a in linked if a.id in attendee_ids]
+    new_ids = attendee_ids - {a.id for a in kept}
+    added = db.query(Attendee).filter(Attendee.id.in_(new_ids), Attendee.user_id == owner_id).all()
+    if len(added) != len(new_ids):
+        raise HTTPException(
+            status_code=403, detail="Une personne n'existe pas ou n'appartient pas au propriétaire du concert."
+        )
+    return kept + added
+
+
+def _commit(db: Session, event_date: date) -> None:
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        if "UNIQUE" in str(e.orig):
+            raise HTTPException(
+                status_code=409, detail=f"Un concert existe déjà dans cette salle le {event_date:%d/%m/%Y}."
+            )
+        raise HTTPException(status_code=400, detail="Une donnée du concert est encore utilisée ailleurs.")
+
+
+def _set_concert(concert: Concert, data: ConcertCreate) -> Concert:
+    concert.artist_id = data.artist_id
+    concert.comments = data.comments
+    concert.setlist = data.setlist
+    concert.i_played = data.i_played
+    return concert
 
 
 def create(db: Session, event: EventCreate, user_id: int) -> Event:
+    attendees = _load_attendees(db, event, user_id)
+    new_event = Event(
+        name=event.name,
+        event_date=event.event_date,
+        comments=event.comments,
+        venue_id=event.venue_id,
+        festival_id=event.festival_id,
+        user_id=user_id,
+        attendees=attendees,
+        concerts=[_set_concert(Concert(), c) for c in event.concerts],
+    )
+    db.add(new_event)
+    _commit(db, event.event_date)
+    return get(db, new_event.id)
+
+
+def update(db: Session, event_id: int, event: EventCreate, user: User) -> Event:
+    updated_event = _get_editable(db, event_id, user)
+    # An event without an owner can only be edited by an admin, who then adds their own people.
+    owner_id = user.id if updated_event.user_id is None else updated_event.user_id
+    attendees = _load_attendees(db, event, owner_id, updated_event.attendees)
+
+    updated_event.name = event.name
+    updated_event.event_date = event.event_date
+    updated_event.comments = event.comments
+    updated_event.venue_id = event.venue_id
+    updated_event.festival_id = event.festival_id
+    updated_event.attendees = attendees
+
+    # Only this event's own concerts are reused: an id from another event gives a new concert.
+    existing = {c.id: c for c in updated_event.concerts}
+    updated_event.concerts = [
+        _set_concert(existing.pop(c.id, None) or Concert(), c) for c in event.concerts
+    ]
+    _commit(db, event.event_date)
+    return get(db, event_id)
+
+
+def delete(db: Session, event_id: int, user: User) -> dict:
+    event = _get_editable(db, event_id, user)
     try:
-        venue = db.query(Venue).filter(Venue.id == event.venue_id).first()
-        if not venue:
-            raise HTTPException(status_code=404, detail=f"Venue with ID {event.venue_id} not found.")
-
-        if event.festival_id:
-            festival = db.query(Festival).filter(Festival.id == event.festival_id).first()
-            if not festival:
-                raise HTTPException(status_code=404, detail=f"Festival with ID {event.festival_id} not found.")
-
-        new_event = Event(
-            name=event.name,
-            event_date=event.event_date,
-            comments=event.comments,
-            venue_id=event.venue_id,
-            festival_id=event.festival_id,
-            user_id=user_id,
-        )
-        db.add(new_event)
+        db.delete(event)
         db.commit()
-        db.refresh(new_event)
-
-        for concert in event.concerts:
-            artist = db.query(Artist).filter(Artist.id == concert.artist_id).first()
-            if not artist:
-                raise HTTPException(status_code=404, detail=f"Artist with ID {concert.artist_id} not found.")
-            db.add(Concert(
-                comments=concert.comments,
-                setlist=concert.setlist,
-                i_played=concert.i_played,
-                event_id=new_event.id,
-                artist_id=concert.artist_id,
-            ))
-
-        db.commit()
-        db.refresh(new_event)
-
-        if event.attendees_ids:
-            attendees = (
-                db.query(Attendee)
-                .filter(Attendee.id.in_(event.attendees_ids), Attendee.user_id == user_id)
-                .all()
-            )
-            if len(attendees) != len(event.attendees_ids):
-                raise HTTPException(status_code=403, detail="One or more attendees do not belong to you.")
-            new_event.attendees.extend(attendees)
-            db.commit()
-            db.refresh(new_event)
-
-        return new_event
-
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail=f"You already have an event at this venue on {event.event_date}.")
-
-
-def update(db: Session, event_id: int, event: EventCreate, user_id: int) -> Event:
-    try:
-        updated_event: Event = (
-            db.query(Event).filter(Event.id == event_id, Event.user_id == user_id).first()
-        )
-        if updated_event is None:
-            raise HTTPException(status_code=404, detail=f"Event with ID {event_id} not found.")
-
-        updated_event.name = event.name
-        updated_event.event_date = event.event_date
-        updated_event.comments = event.comments
-        updated_event.venue_id = event.venue_id
-        updated_event.festival_id = event.festival_id
-
-        updated_event.attendees.clear()
-        if event.attendees_ids:
-            attendees = (
-                db.query(Attendee)
-                .filter(Attendee.id.in_(event.attendees_ids), Attendee.user_id == user_id)
-                .all()
-            )
-            if len(attendees) != len(event.attendees_ids):
-                raise HTTPException(status_code=403, detail="One or more attendees not found or do not belong to you.")
-            updated_event.attendees.extend(attendees)
-
-        updated_event.concerts.clear()
-        updated_concerts = []
-
-        for concert in event.concerts:
-            existing = (
-                db.query(Concert)
-                .filter(Concert.id == concert.id, Concert.event_id == event_id)
-                .first()
-            )
-            if existing:
-                existing.event_id = updated_event.id
-                existing.comments = concert.comments
-                existing.setlist = concert.setlist
-                existing.i_played = concert.i_played
-                existing.artist_id = concert.artist_id
-                existing.artist = db.query(Artist).filter(Artist.id == concert.artist_id).first()
-                updated_concerts.append(existing)
-            else:
-                artist = db.query(Artist).filter(Artist.id == concert.artist_id).first()
-                if not artist:
-                    raise HTTPException(status_code=404, detail=f"Artist with ID {concert.artist_id} not found.")
-                updated_concerts.append(Concert(
-                    comments=concert.comments,
-                    setlist=concert.setlist,
-                    i_played=concert.i_played,
-                    event_id=updated_event.id,
-                    artist_id=concert.artist_id,
-                    artist=artist,
-                ))
-
-        updated_event.concerts.extend(updated_concerts)
-        db.commit()
-        db.refresh(updated_event)
-        return updated_event
-
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail=f"You already have an event at this venue on {event.event_date}.")
-
-
-def delete(db: Session, event_id: int, user_id: int) -> dict:
-    event = db.query(Event).filter(Event.id == event_id, Event.user_id == user_id).first()
-    if not event:
-        return {"message": f"Event #{event_id} does not exist."}
-    desc = f"{event.name} at {event.venue.name} on {event.event_date}"
-    db.delete(event)
-    db.commit()
-    return {"message": f"Event #{event_id} '{desc}' deleted."}
+        raise HTTPException(status_code=400, detail=f"Le concert {event_id} est encore utilisé ailleurs.")
+    return {"message": f"Concert {event_id} supprimé."}

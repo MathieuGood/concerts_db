@@ -1,574 +1,462 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import InputText from 'primevue/inputtext'
-import IconField from 'primevue/iconfield'
-import InputIcon from 'primevue/inputicon'
 import Button from 'primevue/button'
-import ProgressSpinner from 'primevue/progressspinner'
-import DataTable, { type DataTableRowClickEvent } from 'primevue/datatable'
-import Column from 'primevue/column'
 import Dialog from 'primevue/dialog'
 import SelectButton from 'primevue/selectbutton'
 import EventForm from '@/views/EventForm.vue'
+import LoadError from '@/components/LoadError.vue'
 import { eventService } from '@/services/eventService'
 import { useAuth } from '@/composables/useAuth'
-import type { Event } from '@/models/Event'
-import { useListState } from '@/composables/useListState'
+import { useGoBack } from '@/composables/useGoBack'
+import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
+import { useNotify } from '@/composables/useNotify'
+import { artistNames, festivalName, formatDate, personName, plural } from '@/utils/format'
 import { normalize } from '@/utils/search'
+import type { Event } from '@/models/Event'
 
 const route = useRoute()
 const router = useRouter()
-const { user, isAdmin } = useAuth()
+const notify = useNotify()
+const goBack = useGoBack()
+const { user } = useAuth()
 
-function canEdit(event: Event): boolean {
-  return isAdmin.value || event.user_id === user.value?.id
-}
-const { initialSearch, initialExpandedIds, syncToUrl } = useListState()
-
-// ── Smart search ──────────────────────────────────────────────────────────────
-type FilterType = 'festival' | 'artist' | 'city' | 'attendee'
-interface ActiveFilter { type: FilterType; id: number; label: string }
-interface Suggestion { id: number; label: string }
-
-const FILTER_CONFIG: Record<FilterType, { icon: string; label: string }> = {
-  festival: { icon: 'pi pi-ticket', label: 'Festival' },
-  artist: { icon: 'pi pi-music', label: 'Artiste' },
-  city: { icon: 'pi pi-map-marker', label: 'Ville' },
-  attendee: { icon: 'pi pi-user', label: 'Personne' },
-}
-
-const activeFilter = ref<ActiveFilter | null>(null)
-const showSuggestions = ref(false)
-const highlightedIndex = ref(-1)
-
-const suggestions = computed(() => {
-  const q = normalize(searchDebounced.value.trim())
-  if (q.length < 2) return []
-
-  const festivals = new Map<number, string>()
-  const artists = new Map<number, string>()
-  const cities = new Map<number, string>()
-  const attendees = new Map<number, string>()
-
-  for (const event of events.value) {
-    if (event.festival) {
-      const label = event.festival.name + (event.festival.year ? ` ${event.festival.year}` : '')
-      if (normalize(label).includes(q)) festivals.set(event.festival.id, label)
-    }
-    for (const concert of event.concerts) {
-      if (concert.artist?.name && normalize(concert.artist.name).includes(q))
-        artists.set(concert.artist.id, concert.artist.name)
-    }
-    if (event.venue?.city?.name && normalize(event.venue.city.name).includes(q))
-      cities.set(event.venue.city.id, event.venue.city.name)
-    if (user.value) {
-      for (const a of event.attendees ?? []) {
-        const label = `${a.firstname} ${a.lastname}`.trim()
-        if (normalize(label).includes(q)) attendees.set(a.id, label)
-      }
-    }
-  }
-
-  const toItems = (m: Map<number, string>): Suggestion[] =>
-    [...m.entries()].map(([id, label]) => ({ id, label }))
-
-  return ([
-    { type: 'festival' as FilterType, items: toItems(festivals) },
-    { type: 'artist' as FilterType, items: toItems(artists) },
-    { type: 'city' as FilterType, items: toItems(cities) },
-    { type: 'attendee' as FilterType, items: toItems(attendees) },
-  ] as { type: FilterType; items: Suggestion[] }[]).filter(g => g.items.length > 0)
-})
-
-const flatSuggestions = computed(() => {
-  const items: Array<{ type: FilterType; id: number; label: string }> = []
-  for (const g of suggestions.value)
-    for (const item of g.items.slice(0, 4))
-      items.push({ type: g.type, id: item.id, label: item.label })
-  return items
-})
-
-const highlightedItem = computed(() => flatSuggestions.value[highlightedIndex.value] ?? null)
-
-function applyFilter(type: FilterType, id: number, label: string) {
-  activeFilter.value = { type, id, label }
-  search.value = ''
-  showSuggestions.value = false
-  highlightedIndex.value = -1
-}
-
-function onSearchBlur() {
-  setTimeout(() => { showSuggestions.value = false; highlightedIndex.value = -1 }, 150)
-}
-
-function onSearchKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') {
-    showSuggestions.value = false
-    highlightedIndex.value = -1
-    return
-  }
-  if (!showSuggestions.value || !flatSuggestions.value.length) return
-  if (e.key === 'ArrowDown') {
-    e.preventDefault()
-    highlightedIndex.value = Math.min(highlightedIndex.value + 1, flatSuggestions.value.length - 1)
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault()
-    highlightedIndex.value = Math.max(highlightedIndex.value - 1, -1)
-  } else if (e.key === 'Enter' && highlightedIndex.value >= 0) {
-    e.preventDefault()
-    const item = flatSuggestions.value[highlightedIndex.value]
-    if (item) applyFilter(item.type, item.id, item.label)
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-
-const eventFormRef = ref<InstanceType<typeof EventForm> | null>(null)
-
+// ── Loading ───────────────────────────────────────────────────────────────────
 // shallowRef : Vue ne proxy pas les objets imbriqués (event→concerts→artist…)
 // On ne mutate jamais les events individuellement, on remplace toujours le tableau entier.
 const events = shallowRef<Event[]>([])
-const loading = ref(true)
-const search = ref(initialSearch)
-const searchDebounced = ref(initialSearch)
+const status = ref<'loading' | 'error' | 'ready'>('loading')
+const loadError = ref('')
 
-let _debounceTimer: ReturnType<typeof setTimeout> | null = null
-watch(search, (val) => {
-  if (_debounceTimer) clearTimeout(_debounceTimer)
-  _debounceTimer = setTimeout(() => { searchDebounced.value = val; highlightedIndex.value = -1 }, 200)
-})
-type PlayedFilter = 'all' | 'played' | 'not_played'
-const playedFilter = ref<PlayedFilter>('all')
-const playedOptions: { icon: string; label: string; value: PlayedFilter }[] = [
-  { icon: 'pi pi-bars', label: 'All shows', value: 'all' },
-  { icon: 'pi pi-microphone', label: 'Played', value: 'played' },
-  { icon: 'pi pi-eye', label: 'Watched', value: 'not_played' },
-]
-// PrimeVue v4: expandedRows is Record<string, boolean>, not an array of objects
-const expandedRows = ref<Record<string, boolean>>(
-  Object.fromEntries(initialExpandedIds.map(id => [String(id), true]))
-)
-const expandedCards = ref<Set<number>>(new Set(initialExpandedIds))
-
-async function fetchEvents() {
-  const list = await eventService.getAll()
-  events.value = list
-}
-
-
-onMounted(async () => {
+async function load() {
+  status.value = 'loading'
   try {
-    await fetchEvents()
-    expandedCards.value = new Set(initialExpandedIds.filter(id => events.value.some(e => e.id === id)))
-  } finally {
-    loading.value = false
+    events.value = await eventService.getAll()
+    status.value = 'ready'
+  } catch (e: unknown) {
+    loadError.value = e instanceof Error ? e.message : 'Erreur inconnue.'
+    status.value = 'error'
+    notify.error('Chargement impossible', e)
   }
-})
+}
+onMounted(load)
 
-// Modal open when route targets an event (/event/new or /event/:id).
-const modalOpen = computed({
-  get: () => route.path === '/event/new' || !!route.params.id,
-  set: (v: boolean) => {
-    if (!v) {
-      // Block dismiss when EventForm is in edit mode (avoid losing unsaved changes)
-      if (eventFormRef.value?.isEditMode) return
-      router.push('/')
-    }
+// ── Search and filters ────────────────────────────────────────────────────────
+type FilterType = 'festival' | 'artist' | 'city' | 'attendee'
+interface ActiveFilter { type: FilterType; id: number }
+interface Suggestion extends ActiveFilter { label: string }
+
+const FILTERS: Record<FilterType, { icon: string; label: string; entries: (e: Event) => [number, string][] }> = {
+  artist: {
+    icon: 'pi pi-star',
+    label: 'Artiste',
+    entries: (e) => e.concerts.flatMap((c) => (c.artist ? [[c.artist.id, c.artist.name] as [number, string]] : [])),
   },
+  festival: {
+    icon: 'pi pi-ticket',
+    label: 'Festival',
+    entries: (e) => (e.festival ? [[e.festival.id, festivalName(e.festival)]] : []),
+  },
+  city: {
+    icon: 'pi pi-map-marker',
+    label: 'Ville',
+    entries: (e) => (e.venue?.city ? [[e.venue.city.id, e.venue.city.name]] : []),
+  },
+  attendee: {
+    icon: 'pi pi-users',
+    label: 'Personne',
+    entries: (e) => (e.attendees ?? []).map((a) => [a.id, personName(a)]),
+  },
+}
+const FILTER_TYPES = Object.keys(FILTERS) as FilterType[]
+
+type PlayedFilter = 'all' | 'played' | 'not_played'
+const playedOptions: { label: string; value: PlayedFilter }[] = [
+  { label: 'Tous', value: 'all' },
+  { label: 'Sur scène', value: 'played' },
+  { label: 'Dans le public', value: 'not_played' },
+]
+
+const search = ref('')
+const searchDebounced = ref('')
+const activeFilter = ref<ActiveFilter | null>(null)
+const playedFilter = ref<PlayedFilter>('all')
+const newestFirst = ref(true)
+
+let debounceTimer: ReturnType<typeof setTimeout> | undefined
+watch(search, (value) => {
+  clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => { searchDebounced.value = value }, 200)
 })
 
-// When closing the modal (returning to '/'), refetch to pick up any create/update/delete.
-watch(() => route.path, (to, from) => {
-  if (from && from !== '/' && to === '/') fetchEvents()
+// The URL holds the search and the filters, so that they survive a reload and the back button.
+function toQuery(): Record<string, string> {
+  const query: Record<string, string> = {}
+  if (searchDebounced.value.trim()) query.search = searchDebounced.value.trim()
+  if (activeFilter.value) query[activeFilter.value.type] = String(activeFilter.value.id)
+  if (playedFilter.value !== 'all') query.scene = playedFilter.value === 'played' ? 'oui' : 'non'
+  if (!newestFirst.value) query.tri = 'ancien'
+  return query
+}
+
+function applyQuery(query: LocationQuery) {
+  clearTimeout(debounceTimer)
+  search.value = searchDebounced.value = typeof query.search === 'string' ? query.search : ''
+  const type = FILTER_TYPES.find((t) => Number(query[t]) > 0)
+  activeFilter.value = type ? { type, id: Number(query[type]) } : null
+  playedFilter.value = query.scene === 'oui' ? 'played' : query.scene === 'non' ? 'not_played' : 'all'
+  newestFirst.value = query.tri !== 'ancien'
+}
+
+const isCurrentQuery = () => {
+  const query = toQuery()
+  const keys = new Set([...Object.keys(query), ...Object.keys(route.query)])
+  return [...keys].every((key) => query[key] === route.query[key])
+}
+
+// Not while an event is open: the query then belongs to the event.
+watch(() => route.fullPath, () => {
+  if (route.path === '/' && !isCurrentQuery()) applyQuery(route.query)
+}, { immediate: true })
+watch([searchDebounced, activeFilter, playedFilter, newestFirst], () => {
+  if (route.path === '/' && !isCurrentQuery()) router.replace({ query: toQuery() })
 })
 
-// Reset expansion state when navigating to '/' without expanded param (e.g. navbar click).
-watch(() => route.query.expanded, (expanded) => {
-  if (!expanded) {
-    expandedRows.value = {}
-    expandedCards.value = new Set()
+function clearFilters() {
+  applyQuery({})
+}
+
+const activeFilterLabel = computed(() => {
+  if (!activeFilter.value) return ''
+  const { type, id } = activeFilter.value
+  for (const event of events.value) {
+    const entry = FILTERS[type].entries(event).find(([entryId]) => entryId === id)
+    if (entry) return entry[1]
   }
+  return FILTERS[type].label
 })
 
-// Reset all filters when AppHeader explicitly navigates to '/' with a _r token.
-watch(() => route.query._r, (val) => {
-  if (val) {
-    search.value = ''
-    searchDebounced.value = ''
-    activeFilter.value = null
-    playedFilter.value = 'all'
-  }
-})
-
-watch([search, expandedRows, expandedCards], () => {
-  const tableIds = Object.entries(expandedRows.value).filter(([, v]) => v).map(([k]) => Number(k))
-  const ids = [...new Set([...tableIds, ...expandedCards.value])]
-  syncToUrl(search.value, ids)
-}, { deep: true })
-
-function artistNames(event: Event): string {
-  return event.concerts.map((c) => c.artist?.name ?? '—').join(', ')
-}
-
-function formatDate(dateStr: string): string {
-  return new Date(dateStr + 'T00:00:00').toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  })
-}
-
-// "2011-04-15" → "15042011" pour la recherche par date compacte (ddmmyyyy ou ddmmyy)
-function toCompactDate(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-')
-  return `${d}${m}${y}`
-}
-
-function matchesTerm(term: string, e: Event): boolean {
-  const artists = e.concerts.map((c) => c.artist?.name ?? '').join(' ')
-  const fields = [
-    e.name ?? '',
+// Search text of each event, computed once per load. The date is searchable
+// as "18 mai 2006", "2006-05-18", "18/05/2006" and "18052006".
+const searchTexts = computed(() => new Map(events.value.map((e) => {
+  const [y, m, d] = e.event_date.split('-')
+  return [e.id, normalize([
+    e.name,
     e.event_date,
-    formatDate(e.event_date),
-    toCompactDate(e.event_date),
-    e.venue?.name ?? '',
-    e.venue?.city?.name ?? '',
-    e.venue?.city?.country?.name ?? '',
-    e.festival?.name ?? '',
-    artists,
-  ]
-  return fields.some((f) => normalize(f).includes(term))
-}
+    formatDate(e.event_date, { dateStyle: 'long' }),
+    `${d}/${m}/${y}`,
+    `${d}${m}${y}`,
+    e.venue?.name,
+    e.venue?.city?.name,
+    e.venue?.city?.country?.name,
+    e.festival && festivalName(e.festival),
+    ...e.concerts.map((c) => c.artist?.name),
+  ].filter(Boolean).join('\n'))]
+})))
 
-// Chaque mot doit être une sous-chaîne d'au moins un champ (ET logique entre mots)
-function fuzzyMatch(q: string, e: Event): boolean {
-  const terms = normalize(q).split(/\s+/).filter(Boolean)
-  return terms.every((term) => matchesTerm(term, e))
-}
+const isPlayed = (e: Event) => e.concerts.some((c) => c.i_played)
+const hasPlayedEvents = computed(() => events.value.some(isPlayed))
 
+/** Whole list, filtered and sorted: paging comes after. */
 const filtered = computed(() => {
-  let result = [...events.value]
+  // Chaque mot doit être présent dans l'event (ET logique entre mots)
+  const terms = normalize(searchDebounced.value).split(/\s+/).filter(Boolean)
+  const filter = activeFilter.value
+  const direction = newestFirst.value ? -1 : 1
+  return events.value
+    .filter((e) =>
+      (!filter || FILTERS[filter.type].entries(e).some(([id]) => id === filter.id))
+      && (playedFilter.value === 'all' || isPlayed(e) === (playedFilter.value === 'played'))
+      && terms.every((term) => searchTexts.value.get(e.id)!.includes(term)),
+    )
+    .sort((a, b) => direction * (a.event_date.localeCompare(b.event_date) || a.id - b.id))
+})
 
-  // Filtre entité exact (festival, artiste, ville, personne)
-  if (activeFilter.value) {
-    const f = activeFilter.value
-    if (f.type === 'festival') result = result.filter(e => e.festival?.id === f.id)
-    else if (f.type === 'artist') result = result.filter(e => e.concerts.some(c => c.artist?.id === f.id))
-    else if (f.type === 'city') result = result.filter(e => e.venue?.city?.id === f.id)
-    else if (f.type === 'attendee') result = result.filter(e => e.attendees?.some(a => a.id === f.id))
+const { displayed, sentinelRef, displayCount } = useInfiniteScroll(filtered)
+
+const yearOf = (e: Event) => e.event_date.slice(0, 4)
+const countByYear = computed(() => {
+  const counts = new Map<string, number>()
+  for (const e of filtered.value) counts.set(yearOf(e), (counts.get(yearOf(e)) ?? 0) + 1)
+  return counts
+})
+const years = computed(() => {
+  const groups: { year: string; events: Event[] }[] = []
+  for (const event of displayed.value) {
+    const last = groups[groups.length - 1]
+    if (last?.year === yearOf(event)) last.events.push(event)
+    else groups.push({ year: yearOf(event), events: [event] })
   }
-
-  // Recherche texte libre (en plus du filtre actif)
-  const q = searchDebounced.value.trim().toLowerCase()
-  if (q) result = result.filter(e => fuzzyMatch(q, e))
-
-  if (playedFilter.value === 'played') result = result.filter(e => e.concerts.some(c => c.i_played))
-  else if (playedFilter.value === 'not_played') result = result.filter(e => !e.concerts.some(c => c.i_played))
-
-  return result.sort((a, b) => a.event_date.localeCompare(b.event_date))
+  return groups
 })
 
-// ── Infinite scroll ───────────────────────────────────────────────────────────
-const PAGE_SIZE = 30
-const displayCount  = ref(PAGE_SIZE)
-const sentinelRef   = ref<HTMLElement | null>(null)
-const displayedEvents = computed(() => filtered.value.slice(0, displayCount.value))
+// ── Suggestions ───────────────────────────────────────────────────────────────
+const showSuggestions = ref(false)
+const highlightedIndex = ref(-1)
+const inputRef = ref<{ $el: HTMLInputElement } | null>(null)
 
-watch(filtered, () => { displayCount.value = PAGE_SIZE }, { flush: 'sync' })
-
-let _scrollObserver: IntersectionObserver | null = null
-watch(sentinelRef, (el) => {
-  _scrollObserver?.disconnect()
-  if (!el) return
-  _scrollObserver = new IntersectionObserver(([entry]) => {
-    if (entry?.isIntersecting) displayCount.value += PAGE_SIZE
-  }, { rootMargin: '600px' })
-  _scrollObserver.observe(el)
+const suggestions = computed<Suggestion[]>(() => {
+  const q = normalize(searchDebounced.value.trim())
+  if (q.length < 2) return []
+  return FILTER_TYPES.flatMap((type) => {
+    const found = new Map<number, string>()
+    for (const event of events.value) {
+      for (const [id, label] of FILTERS[type].entries(event)) {
+        if (!found.has(id) && normalize(label).includes(q)) found.set(id, label)
+      }
+    }
+    return [...found].slice(0, 4).map(([id, label]) => ({ type, id, label }))
+  })
 })
-onUnmounted(() => _scrollObserver?.disconnect())
-// ─────────────────────────────────────────────────────────────────────────────
+watch(suggestions, () => { highlightedIndex.value = -1 })
+const suggestionsOpen = computed(() => showSuggestions.value && suggestions.value.length > 0)
 
-function toggleCard(id: number) {
-  if (expandedCards.value.has(id)) expandedCards.value.delete(id)
-  else expandedCards.value.add(id)
-  // trigger reactivity
-  expandedCards.value = new Set(expandedCards.value)
+function applySuggestion({ type, id }: Suggestion) {
+  clearTimeout(debounceTimer)
+  activeFilter.value = { type, id }
+  search.value = searchDebounced.value = ''
+  showSuggestions.value = false
+  inputRef.value?.$el.blur()
 }
 
-function onRowClick(ev: DataTableRowClickEvent) {
-  // Ignore clicks originating from buttons (view/edit action column)
-  const target = ev.originalEvent.target as HTMLElement | null
-  if (target?.closest('button')) return
-  const id = String(ev.data.id)
-  const next = { ...expandedRows.value }
-  if (next[id]) delete next[id]
-  else next[id] = true
-  expandedRows.value = next
+function onSearchKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') showSuggestions.value = false
+  if (e.key === 'Enter') {
+    const item = suggestionsOpen.value ? suggestions.value[highlightedIndex.value] : undefined
+    if (item) applySuggestion(item)
+    else inputRef.value?.$el.blur() // hides the keyboard on mobile
+  }
+  if (!suggestionsOpen.value || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+  e.preventDefault()
+  const next = highlightedIndex.value + (e.key === 'ArrowDown' ? 1 : -1)
+  highlightedIndex.value = Math.max(-1, Math.min(next, suggestions.value.length - 1))
 }
+
+// ── Event dialog, open when the route targets an event ────────────────────────
+const eventId = computed(() => (route.params.id ? Number(route.params.id) : null))
+const isEditing = computed(() => route.path === '/event/new' || route.query.edit === 'true')
+const dialogOpen = computed({
+  get: () => route.path !== '/' && route.meta.eventList === true,
+  // Esc or a click outside: too easy to do by accident while filling the form
+  set: (open) => { if (!open && !isEditing.value) goBack() },
+})
+
+// Back to the list: pick up any change (served from the cache when there is none), without moving the list.
+async function refresh() {
+  if (status.value !== 'ready') return
+  try {
+    const list = await eventService.getAll()
+    if (list === events.value) return
+    const shown = displayCount.value
+    events.value = list
+    displayCount.value = shown
+  } catch (e: unknown) {
+    notify.error('Actualisation impossible', e)
+  }
+}
+watch(dialogOpen, (open) => { if (!open) refresh() })
 </script>
 
 <template>
-  <div class="space-y-4">
-    <!-- Header -->
-    <div class="flex flex-col gap-2">
-      <!-- Row 1: search + suggestions dropdown -->
-      <!-- @focusin/@focusout sur le div : plus fiable que @focus/@blur sur le composant PrimeVue -->
-      <div class="relative" @focusin="showSuggestions = true" @focusout="onSearchBlur" @keydown="onSearchKeydown">
-        <IconField>
-          <InputIcon class="pi pi-search" />
-          <InputText v-model="search"
-            :placeholder="activeFilter ? 'Affiner la recherche…' : 'Rechercher artiste, festival, ville, date…'"
-            class="w-full" />
-          <InputIcon v-if="search || activeFilter" class="pi pi-times cursor-pointer" style="pointer-events:auto"
-            @click.stop="search = ''; activeFilter = null" />
-        </IconField>
+  <div>
+    <h1 class="sr-only">Concerts</h1>
 
-        <!-- Suggestions dropdown -->
-        <div v-if="showSuggestions && suggestions.length"
-          class="absolute z-50 top-full left-0 right-0 mt-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg overflow-hidden">
-          <template v-for="group in suggestions" :key="group.type">
-            <div
-              class="px-3 py-1.5 text-xs font-semibold text-gray-400 uppercase tracking-wide bg-gray-50 dark:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800">
-              <i :class="FILTER_CONFIG[group.type].icon" class="mr-1.5" />{{ FILTER_CONFIG[group.type].label }}
-            </div>
-            <button v-for="item in group.items.slice(0, 4)" :key="item.id" :class="[
-              'w-full flex items-center px-4 py-2 text-sm text-left text-gray-800 dark:text-gray-200 transition-colors',
-              highlightedItem?.type === group.type && highlightedItem?.id === item.id
-                ? 'bg-gray-100 dark:bg-gray-700'
-                : 'hover:bg-gray-50 dark:hover:bg-gray-800'
-            ]" @mousedown.prevent @click="applyFilter(group.type, item.id, item.label)">
-              {{ item.label }}
-            </button>
-          </template>
-        </div>
+    <div class="space-y-3">
+      <div class="relative" @focusout="showSuggestions = false">
+        <i
+          class="pi pi-search pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm! text-gray-400"
+          aria-hidden="true"
+        />
+        <InputText
+          ref="inputRef"
+          v-model="search"
+          type="text"
+          role="combobox"
+          placeholder="Artiste, salle, ville, date"
+          aria-label="Rechercher un concert"
+          aria-autocomplete="list"
+          aria-controls="search-suggestions"
+          :aria-expanded="suggestionsOpen"
+          :aria-activedescendant="highlightedIndex >= 0 ? `suggestion-${highlightedIndex}` : undefined"
+          autocomplete="off"
+          enterkeyhint="search"
+          class="w-full min-h-11 px-10!"
+          @focus="showSuggestions = true"
+          @input="showSuggestions = true"
+          @keydown="onSearchKeydown"
+        />
+        <button
+          v-if="search"
+          type="button"
+          aria-label="Effacer la recherche"
+          class="absolute right-0 top-0 h-full w-11 grid place-items-center cursor-pointer text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+          @mousedown.prevent
+          @click="search = ''"
+        >
+          <i class="pi pi-times text-sm!" aria-hidden="true" />
+        </button>
+
+        <ul
+          v-show="suggestionsOpen"
+          id="search-suggestions"
+          role="listbox"
+          aria-label="Suggestions"
+          class="absolute z-30 top-full inset-x-0 mt-1 p-1 max-h-[60dvh] overflow-y-auto rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-lg"
+        >
+          <li
+            v-for="(item, i) in suggestions"
+            :id="`suggestion-${i}`"
+            :key="`${item.type}-${item.id}`"
+            role="option"
+            :aria-selected="i === highlightedIndex"
+            class="flex items-center gap-3 px-3 min-h-11 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800"
+            :class="{ 'bg-gray-100 dark:bg-gray-800': i === highlightedIndex }"
+            @mousedown.prevent
+            @click="applySuggestion(item)"
+          >
+            <i :class="FILTERS[item.type].icon" class="text-sm! text-gray-400" aria-hidden="true" />
+            <span class="flex-1 truncate">{{ item.label }}</span>
+            <span class="text-xs text-gray-500 dark:text-gray-400">{{ FILTERS[item.type].label }}</span>
+          </li>
+        </ul>
       </div>
 
-      <!-- Row 2: new + played filter + count -->
-      <div class="flex items-center gap-2">
-        <Button icon="pi pi-plus" label="New" size="small" class="shrink-0" @click="router.push('/event/new')" />
-        <SelectButton v-model="playedFilter" :options="playedOptions" optionLabel="label" optionValue="value"
-          :allowEmpty="false" size="small" class="shrink-0" :pt="{ pcToggleButton: { root: { class: '!px-1' } } }">
-          <template #option="{ option }">
-            <i :class="option.icon" v-tooltip.bottom="option.label" />
-          </template>
-        </SelectButton>
+      <template v-if="status === 'ready' && events.length">
+        <SelectButton
+          v-if="hasPlayedEvents"
+          v-model="playedFilter"
+          :options="playedOptions"
+          option-label="label"
+          option-value="value"
+          :allow-empty="false"
+          aria-label="Filtrer les concerts"
+          class="played-filter"
+        />
 
-        <span v-if="!loading" class="flex-1 text-xs text-gray-400 whitespace-nowrap">
-          {{ filtered.length }} event{{ filtered.length !== 1 ? 's' : '' }}
-        </span>
-      </div>
+        <button
+          v-if="activeFilter"
+          type="button"
+          :aria-label="`Retirer le filtre ${activeFilterLabel}`"
+          class="flex w-fit max-w-full items-center gap-2 px-4 min-h-9 touch:min-h-11 rounded-full bg-primary/10 text-primary text-sm font-medium cursor-pointer"
+          @click="activeFilter = null"
+        >
+          <i :class="FILTERS[activeFilter.type].icon" class="text-xs!" aria-hidden="true" />
+          <span class="truncate">{{ activeFilterLabel }}</span>
+          <i class="pi pi-times text-xs!" aria-hidden="true" />
+        </button>
 
-      <!-- Row 3: active filter chip -->
-      <div v-if="activeFilter" class="flex items-center gap-1.5">
-        <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 text-xs font-medium min-w-0 max-w-full">
-          <i :class="FILTER_CONFIG[activeFilter.type].icon" class="text-xs shrink-0" />
-          <span class="truncate">{{ activeFilter.label }}</span>
-          <button class="shrink-0 hover:opacity-70" @click="activeFilter = null">
-            <i class="pi pi-times text-xs" />
+        <div v-if="filtered.length" class="flex items-center justify-between text-sm text-gray-500 dark:text-gray-400">
+          <span role="status">{{ plural(filtered.length, 'concert') }}</span>
+          <button
+            type="button"
+            class="flex items-center gap-1.5 min-h-11 cursor-pointer hover:text-gray-900 dark:hover:text-gray-100"
+            aria-label="Inverser l'ordre des dates"
+            @click="newestFirst = !newestFirst"
+          >
+            <i :class="newestFirst ? 'pi pi-arrow-down' : 'pi pi-arrow-up'" class="text-xs!" aria-hidden="true" />
+            {{ newestFirst ? 'Plus récents' : 'Plus anciens' }}
           </button>
-        </span>
-      </div>
+        </div>
+      </template>
     </div>
 
-    <!-- Loading -->
-    <div v-if="loading" class="flex justify-center py-16">
-      <ProgressSpinner style="width: 40px; height: 40px" />
+    <div v-if="status === 'loading'" role="status" aria-label="Chargement" class="mt-8 animate-pulse space-y-2">
+      <div v-for="n in 8" :key="n" class="h-20 rounded-xl bg-gray-200/60 dark:bg-gray-900" />
     </div>
 
-    <!-- Empty state -->
-    <div v-else-if="filtered.length === 0" class="text-center py-16 text-gray-400">
-      <i class="pi pi-music text-4xl mb-3 block" />
-      <p>{{ search ? 'No events match your search.' : 'No events yet. Add your first one!' }}</p>
+    <LoadError v-else-if="status === 'error'" :message="loadError" @retry="load" />
+
+    <div v-else-if="!events.length" class="py-20 text-center">
+      <p class="font-medium">Aucun concert pour le moment</p>
+      <Button v-if="user" label="Ajouter le premier" icon="pi pi-plus" class="mt-4" @click="router.push('/event/new')" />
+    </div>
+
+    <div v-else-if="!filtered.length" class="py-20 text-center">
+      <p class="font-medium">Aucun concert ne correspond</p>
+      <Button label="Effacer les filtres" text size="small" class="mt-2" @click="clearFilters" />
     </div>
 
     <template v-else>
-      <!-- Mobile cards (< md) -->
-      <div class="md:hidden space-y-2">
-        <div v-for="event in displayedEvents" :key="event.id"
-          class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-          <!-- Card header row -->
-          <div class="flex items-start gap-2 p-4">
-            <button class="flex-1 min-w-0 text-left" @click="toggleCard(event.id)">
-              <div class="min-w-0">
-                <div class="flex items-start justify-between gap-2">
-                  <p class="font-semibold text-gray-900 dark:text-gray-100 truncate min-w-0">
-                    {{ artistNames(event) || event.name || '—' }}
-                  </p>
-                  <div class="flex items-center gap-1 shrink-0 pt-0.5">
-                    <span class="text-xs text-gray-400 dark:text-gray-500">
-                      {{ formatDate(event.event_date) }}
-                    </span>
-                    <i
-                      :class="['pi text-gray-400 text-xs ml-1', expandedCards.has(event.id) ? 'pi-chevron-up' : 'pi-chevron-down']" />
-                  </div>
-                </div>
-                <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                  {{ event.venue?.name }}<span v-if="event.venue?.city?.name"> — {{ event.venue.city.name }}</span>
-                </p>
-                <span v-if="event.festival"
-                  class="inline-block mt-1 text-xs bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 px-2 py-0.5 rounded-full">
-                  {{ event.festival.name }}{{ event.festival.year ? ` ${event.festival.year}` : '' }}
-                </span>
-              </div>
-            </button>
-            <div class="flex shrink-0 -mr-1 -mt-1">
-              <Button icon="pi pi-eye" text rounded size="small" severity="secondary" aria-label="View"
-                @click="router.push(`/event/${event.id}`)" />
-            </div>
-          </div>
+      <section v-for="group in years" :key="group.year" :aria-labelledby="`year-${group.year}`" class="mb-6">
+        <h2
+          :id="`year-${group.year}`"
+          class="sticky top-(--header-height) z-10 -mx-4 px-4 py-2 flex items-baseline gap-2 bg-gray-50/95 dark:bg-gray-950/95 backdrop-blur"
+        >
+          <span class="text-lg font-semibold tabular-nums">{{ group.year }}</span>
+          <span class="text-sm text-gray-500 dark:text-gray-400">{{ plural(countByYear.get(group.year)!, 'concert') }}</span>
+        </h2>
 
-          <!-- Card expansion -->
-          <div v-if="expandedCards.has(event.id)"
-            class="border-t border-gray-100 dark:border-gray-800 px-4 py-3 space-y-3">
-            <!-- Concerts -->
-            <div v-if="event.concerts.length" class="space-y-2">
-              <div v-for="concert in event.concerts" :key="concert.id" class="space-y-1">
-                <p class="text-sm font-medium text-gray-800 dark:text-gray-200">
-                  {{ concert.artist?.name ?? '—' }}
-                </p>
-                <p v-if="concert.comments" class="text-xs text-gray-500 dark:text-gray-400 italic">
-                  {{ concert.comments }}
-                </p>
-                <div v-if="concert.setlist"
-                  class="text-xs text-gray-500 dark:text-gray-400 font-mono whitespace-pre-line bg-gray-50 dark:bg-gray-800 rounded px-2 py-1">
-                  {{ concert.setlist }}</div>
-              </div>
-            </div>
-            <!-- Venue full -->
-            <p class="text-xs text-gray-500 dark:text-gray-400">
-              {{ event.venue?.name }}
-              <span v-if="event.venue?.city?.name"> · {{ event.venue.city.name }}</span>
-              <span v-if="event.venue?.city?.country?.name"> · {{ event.venue.city.country.name }}</span>
-            </p>
-            <!-- Event comments -->
-            <p v-if="event.comments" class="text-xs text-gray-500 dark:text-gray-400 italic">{{ event.comments }}</p>
-            <!-- Attendees -->
-            <div v-if="event.attendees?.length" class="flex flex-wrap gap-1">
-              <span v-for="a in event.attendees" :key="a.id"
-                class="text-xs bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300 px-2 py-0.5 rounded-full">
-                {{ a.firstname }} {{ a.lastname }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
+        <ul class="rounded-xl overflow-hidden bg-white dark:bg-gray-900 divide-y divide-gray-100 dark:divide-gray-800">
+          <li v-for="event in group.events" :key="event.id">
+            <RouterLink
+              :to="`/event/${event.id}`"
+              class="flex items-center gap-4 px-4 py-3.5 hover:bg-gray-50 dark:hover:bg-gray-800/50 active:bg-gray-100 dark:active:bg-gray-800 -outline-offset-2! transition-colors"
+            >
+              <time :datetime="event.event_date" class="w-10 shrink-0 text-center leading-tight">
+                <span class="block text-xl font-semibold tabular-nums">{{ formatDate(event.event_date, { day: 'numeric' }) }}</span>
+                <span class="block text-xs text-gray-500 dark:text-gray-400">{{ formatDate(event.event_date, { month: 'short' }) }}</span>
+              </time>
 
-      <!-- Desktop table (>= md) -->
-      <div class="hidden md:block">
-        <DataTable :value="displayedEvents" v-model:expandedRows="expandedRows" row-hover size="small" sortField="event_date"
-          :sortOrder="1" class="rounded-xl overflow-hidden border border-gray-200 dark:border-gray-700 cursor-pointer"
-          dataKey="id" @row-click="onRowClick">
-          <Column expander style="width: 2.5rem">
-            <template #body="{ data }">
-              <i
-                :class="['pi text-gray-400 text-xs', expandedRows[String(data.id)] ? 'pi-chevron-down' : 'pi-chevron-right']" />
-            </template>
-          </Column>
-
-          <Column field="event_date" header="Date" sortable style="width: 120px">
-            <template #body="{ data }">
-              {{ formatDate(data.event_date) }}
-            </template>
-          </Column>
-
-          <Column header="Artists">
-            <template #body="{ data }">
-              <div class="leading-tight">
-                <div v-if="data.festival" class="text-xs font-medium text-violet-500 dark:text-violet-400 mb-0.5">
-                  {{ data.festival.name }}{{ data.festival.year ? ` ${data.festival.year}` : '' }}
-                </div>
-                <div>{{ artistNames(data) || data.name || '—' }}</div>
-              </div>
-            </template>
-          </Column>
-
-          <Column header="Venue">
-            <template #body="{ data }">
-              {{ data.venue?.name }}
-            </template>
-          </Column>
-
-          <Column header="City">
-            <template #body="{ data }">
-              {{ data.venue?.city?.name }}
-            </template>
-          </Column>
-
-          <Column style="width: 5rem">
-            <template #body="{ data }">
-              <div class="flex">
-                <Button icon="pi pi-eye" text rounded size="small" severity="secondary" aria-label="View"
-                  @click="router.push(`/event/${data.id}`)" />
-                <Button v-if="canEdit(data)" icon="pi pi-pencil" text rounded size="small" severity="secondary"
-                  aria-label="Edit" @click="router.push(`/event/${data.id}?edit=true`)" />
-              </div>
-            </template>
-          </Column>
-
-          <template #expansion="{ data }">
-            <div class="px-4 py-3 bg-gray-50 dark:bg-gray-800/50 space-y-3">
-              <!-- Concerts -->
-              <div v-if="data.concerts.length" class="space-y-2">
-                <div v-for="concert in data.concerts" :key="concert.id">
-                  <span class="text-sm font-medium text-gray-800 dark:text-gray-200">
-                    {{ concert.artist?.name ?? '—' }}
+              <span class="flex-1 min-w-0 sm:flex sm:items-center sm:gap-6">
+                <span class="block sm:flex-1 sm:min-w-0">
+                  <span class="font-semibold line-clamp-2 break-words">
+                    {{ artistNames(event) }}
+                    <i v-if="isPlayed(event)" role="img" aria-label="Sur scène" class="pi pi-microphone text-xs! text-primary" />
                   </span>
-                  <span v-if="concert.comments" class="ml-2 text-xs text-gray-500 dark:text-gray-400 italic">{{
-                    concert.comments }}</span>
-                  <div v-if="concert.setlist"
-                    class="mt-1 text-xs text-gray-500 dark:text-gray-400 font-mono whitespace-pre-line bg-white dark:bg-gray-900 rounded px-2 py-1 border border-gray-100 dark:border-gray-700">
-                    {{ concert.setlist }}</div>
-                </div>
-              </div>
-
-              <!-- Venue + country -->
-              <p class="text-xs text-gray-500 dark:text-gray-400">
-                <i class="pi pi-map-marker mr-1" />
-                {{ data.venue?.name }}
-                <span v-if="data.venue?.city?.name"> · {{ data.venue.city.name }}</span>
-                <span v-if="data.venue?.city?.country?.name"> · {{ data.venue.city.country.name }}</span>
-              </p>
-
-              <!-- Event comments -->
-              <p v-if="data.comments" class="text-xs text-gray-500 dark:text-gray-400 italic">
-                <i class="pi pi-comment mr-1" />{{ data.comments }}
-              </p>
-
-              <!-- Attendees -->
-              <div v-if="data.attendees?.length" class="flex flex-wrap gap-1">
-                <span v-for="a in data.attendees" :key="a.id"
-                  class="text-xs bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300 px-2 py-0.5 rounded-full">
-                  {{ a.firstname }} {{ a.lastname }}
+                  <span class="block sm:hidden mt-0.5 text-sm text-gray-500 dark:text-gray-400 truncate">
+                    {{ [event.venue?.name, event.venue?.city?.name].filter(Boolean).join(', ') }}
+                  </span>
+                  <span v-if="event.festival" class="block mt-0.5 text-xs text-gray-500 dark:text-gray-400 truncate">
+                    {{ festivalName(event.festival) }}
+                  </span>
                 </span>
-              </div>
-            </div>
-          </template>
-        </DataTable>
-      </div>
-      <!-- Sentinel infinite scroll -->
-      <div ref="sentinelRef" class="h-1" />
+                <span class="hidden sm:block w-60 shrink-0 text-sm">
+                  <span class="block truncate">{{ event.venue?.name }}</span>
+                  <span class="block truncate text-gray-500 dark:text-gray-400">{{ event.venue?.city?.name }}</span>
+                </span>
+              </span>
+            </RouterLink>
+          </li>
+        </ul>
+      </section>
     </template>
 
-    <!-- Event view/edit/create modal -->
-    <Dialog v-model:visible="modalOpen" modal dismissable-mask :draggable="false" :show-header="false"
-      :style="{ width: '900px', maxHeight: '90vh' }" :breakpoints="{ '960px': '100vw' }" :pt="{
-        root: { class: 'event-dialog' },
-        content: { class: 'p-4 md:p-6' },
-      }">
-      <EventForm ref="eventFormRef" :key="route.fullPath" />
+    <div ref="sentinelRef" class="h-px" />
+
+    <Dialog
+      v-model:visible="dialogOpen"
+      modal
+      dismissable-mask
+      :draggable="false"
+      :show-header="false"
+      :pt="{
+        root: { class: 'event-dialog', 'aria-label': eventId === null ? 'Nouveau concert' : 'Concert', 'aria-labelledby': null },
+        content: { class: 'p-0! flex-1' },
+      }"
+    >
+      <EventForm :key="eventId ?? 'new'" :event-id="eventId" :refresh-list="refresh" />
     </Dialog>
   </div>
 </template>
 
 <style>
-/* Full-screen on mobile (no rounded corners, full height). */
-@media (max-width: 960px) {
+.event-dialog {
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: min(90dvh, 60rem) !important;
+  overflow: hidden;
+}
+
+/* Full screen on mobile */
+@media (max-width: 639px) {
   .event-dialog {
-    max-height: 100vh !important;
-    height: 100vh !important;
-    border-radius: 0 !important;
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh !important;
     margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
   }
 }
 </style>

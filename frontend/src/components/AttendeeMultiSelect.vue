@@ -1,114 +1,112 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { computed, ref } from 'vue'
 import MultiSelect from 'primevue/multiselect'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
+import EntityForm from '@/components/library/EntityForm.vue'
+import FieldError from './FieldError.vue'
+import FormField from '@/components/library/FormField.vue'
 import { attendeeService } from '@/services/attendeeService'
+import { useNestedForm } from '@/composables/useNestedForms'
+import { useNotify } from '@/composables/useNotify'
+import { personName } from '@/utils/format'
 import type { Attendee } from '@/models/Attendee'
 
-const props = defineProps<{
-  modelValue: number[]
-  attendees: Attendee[]
-}>()
+const props = defineProps<{ attendees: Attendee[]; canCreate: boolean }>()
+const model = defineModel<number[]>({ required: true })
+const emit = defineEmits<{ created: [attendee: Attendee] }>()
 
-const emit = defineEmits<{
-  'update:modelValue': [value: number[]]
-  'attendee-created': [attendee: Attendee]
-}>()
+const notify = useNotify()
 
-const showCreate = ref(false)
-const newFirstname = ref('')
-const newLastname = ref('')
+const sortedAttendees = computed(() =>
+  [...props.attendees].sort((a, b) => personName(a).localeCompare(personName(b), 'fr')),
+)
+
+const selectRef = ref<{ hide: () => void } | null>(null)
+const filterText = ref('')
+
+const creating = ref(false)
+const isBlocking = useNestedForm(() => creating.value)
 const saving = ref(false)
+const firstname = ref('')
+const lastname = ref('')
+
+function startCreate() {
+  const [first = '', ...rest] = filterText.value.trim().split(/\s+/)
+  firstname.value = first
+  lastname.value = rest.join(' ')
+  creating.value = true
+  selectRef.value?.hide()
+}
 
 async function create() {
-  if (!newFirstname.value.trim()) return
+  if (saving.value) return
   saving.value = true
   try {
-    const attendee = await attendeeService.create(
-      newFirstname.value.trim(),
-      newLastname.value.trim() || undefined,
-    )
-    emit('attendee-created', attendee)
-    emit('update:modelValue', [...props.modelValue, attendee.id])
-    newFirstname.value = ''
-    newLastname.value = ''
-    showCreate.value = false
+    const attendee = await attendeeService.create(firstname.value.trim(), lastname.value.trim())
+    emit('created', attendee)
+    model.value = [...model.value, attendee.id]
+    creating.value = false
+  } catch (e) {
+    notify.error('Enregistrement impossible', e)
   } finally {
     saving.value = false
   }
 }
-
-function attendeeLabel(a: Attendee): string {
-  return a.lastname ? `${a.firstname} ${a.lastname}` : a.firstname
-}
-
-const sortedAttendees = computed(() =>
-  [...props.attendees].sort((a, b) => attendeeLabel(a).localeCompare(attendeeLabel(b))),
-)
-
-function emitSorted(ids: number[]) {
-  const sorted = [...ids].sort((a, b) => {
-    const aName = attendeeLabel(props.attendees.find(att => att.id === a) ?? { id: a, firstname: '' })
-    const bName = attendeeLabel(props.attendees.find(att => att.id === b) ?? { id: b, firstname: '' })
-    return aName.localeCompare(bName)
-  })
-  emit('update:modelValue', sorted)
-}
 </script>
 
 <template>
-  <div class="space-y-2">
-    <div class="flex gap-2 items-center">
-      <MultiSelect
-        :model-value="modelValue"
-        :options="sortedAttendees"
-        :option-label="attendeeLabel"
-        option-value="id"
-        filter
-        filter-placeholder="Search attendees..."
-        placeholder="Select attendees"
-        display="chip"
-        class="flex-1"
-        @update:model-value="emitSorted($event)"
-      />
-      <Button
-        :icon="showCreate ? 'pi pi-times' : 'pi pi-plus'"
-        size="small"
-        rounded
-        :severity="showCreate ? 'secondary' : 'primary'"
-        @click="showCreate = !showCreate"
-        aria-label="Add attendee"
-      />
-    </div>
+  <div>
+    <MultiSelect
+      ref="selectRef"
+      v-model="model"
+      :options="sortedAttendees"
+      :option-label="personName"
+      option-value="id"
+      aria-label="Accompagnants"
+      placeholder="Choisir des personnes"
+      display="chip"
+      :show-toggle-all="false"
+      filter
+      auto-filter-focus
+      reset-filter-on-hide
+      filter-placeholder="Rechercher"
+      fluid
+      @filter="filterText = $event.value"
+      @before-show="filterText = ''"
+    >
+      <template v-if="canCreate" #footer>
+        <div class="p-1 border-t border-gray-100 dark:border-gray-800">
+          <Button
+            icon="pi pi-plus"
+            :label="filterText.trim() ? `Nouvelle personne « ${filterText.trim()} »` : 'Nouvelle personne'"
+            text
+            size="small"
+            fluid
+            class="justify-start!"
+            @click="startCreate"
+          />
+        </div>
+      </template>
+    </MultiSelect>
 
-    <div v-if="showCreate" class="border border-violet-200 dark:border-violet-800 rounded-lg p-3 space-y-2 bg-violet-50 dark:bg-violet-950/30">
-      <p class="text-xs font-semibold text-violet-600 dark:text-violet-400 uppercase tracking-wide">New Attendee</p>
-      <div class="grid grid-cols-2 gap-2">
-        <InputText v-model="newFirstname" placeholder="First name *" />
-        <InputText v-model="newLastname" placeholder="Last name" @keyup.enter="create" />
-      </div>
-      <div class="flex justify-end gap-2">
-        <Button label="Cancel" size="small" text severity="secondary" @click="showCreate = false" />
-        <Button
-          label="Save"
-          size="small"
-          :loading="saving"
-          :disabled="!newFirstname.trim()"
-          @click="create"
-        />
-      </div>
+    <div v-if="creating" class="mt-2 p-4 rounded-xl bg-gray-50 dark:bg-gray-950/60">
+      <p class="mb-3 text-sm font-medium">Nouvelle personne</p>
+      <FieldError v-if="isBlocking" message="Validez ou annulez cette saisie avant d'enregistrer le concert." class="mb-3 mt-0!" />
+      <EntityForm save-label="Ajouter" :valid="firstname.trim() !== ''" :saving="saving" @save="create" @cancel="creating = false">
+        <FormField label="Prénom">
+          <InputText v-model="firstname" fluid />
+        </FormField>
+        <FormField label="Nom" optional>
+          <InputText v-model="lastname" fluid />
+        </FormField>
+      </EntityForm>
     </div>
   </div>
 </template>
 
 <style scoped>
 :deep(.p-multiselect-label) {
-  flex-wrap: wrap !important;
-  height: auto !important;
-}
-:deep(.p-multiselect-label-container) {
-  overflow: visible !important;
-  height: auto !important;
+  flex-wrap: wrap;
 }
 </style>

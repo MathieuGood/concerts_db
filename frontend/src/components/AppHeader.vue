@@ -1,182 +1,107 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import Button from 'primevue/button'
-import { useConfirm } from 'primevue/useconfirm'
+import Menu from 'primevue/menu'
+import type { MenuItem } from 'primevue/menuitem'
 import { useAuth } from '@/composables/useAuth'
+import { useNavigation } from '@/composables/useNavigation'
+import { useTheme } from '@/composables/useTheme'
 
 const router = useRouter()
-const route = useRoute()
-const confirm = useConfirm()
+const { user, isAdmin, confirmLogout } = useAuth()
+const { isDark, toggleTheme } = useTheme()
+const { links, scrollToTop } = useNavigation()
 
-const { user, isAdmin, logout } = useAuth()
-
-// `People` is user-scoped (private attendees), so we only show it to logged-in users.
-const libraryLinks = computed(() => {
-  const base = [
-    { icon: 'pi-star', path: '/artists', label: 'Artists', color: 'pink' },
-    { icon: 'pi-building', path: '/venues', label: 'Venues', color: 'cyan' },
-    { icon: 'pi-map-marker', path: '/cities', label: 'Cities', color: 'green' },
-    { icon: 'pi-globe', path: '/countries', label: 'Countries', color: 'orange' },
-  ]
-  if (user.value) base.push({ icon: 'pi-users', path: '/attendees', label: 'People', color: 'yellow' })
-  base.push(
-    { icon: 'pi-ticket', path: '/festivals', label: 'Festivals', color: 'red' },
-    { icon: 'pi-chart-bar', path: '/stats', label: 'Stats', color: 'comment' },
-  )
-  return base
-})
-
-const menuOpen = ref(false)
-
-function navigate(path: string) {
-  menuOpen.value = false
-  if (path === '/' && route.path === '/') {
-    router.push({ path: '/', query: { _r: Date.now().toString() } })
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  } else {
-    router.push(path)
-  }
-}
-
-function confirmLogout() {
-  menuOpen.value = false
-  confirm.require({
-    message: 'Are you sure you want to sign out?',
-    header: 'Sign out',
-    icon: 'pi pi-sign-out',
-    rejectLabel: 'Cancel',
-    acceptLabel: 'Sign out',
-    accept: logout,
-  })
-}
-const isDark = ref(false)
-
-function toggleTheme() {
-  isDark.value = !isDark.value
-  if (isDark.value) {
-    document.documentElement.classList.add('dark')
-  } else {
-    document.documentElement.classList.remove('dark')
-  }
-  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
-}
-
-onMounted(() => {
-  const saved = localStorage.getItem('theme')
-  const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-  isDark.value = saved ? saved === 'dark' : mediaQuery.matches
-  if (isDark.value) document.documentElement.classList.add('dark')
-  mediaQuery.addEventListener('change', (e) => {
-    if (!localStorage.getItem('theme')) {
-      isDark.value = e.matches
-      document.documentElement.classList.toggle('dark', e.matches)
-    }
-  })
-})
+const userMenu = ref<InstanceType<typeof Menu> | null>(null)
+const userMenuItems = computed<MenuItem[]>(() => [
+  { label: 'Profil', icon: 'pi pi-user', command: () => router.push('/profile') },
+  ...(isAdmin.value
+    ? [
+        { label: 'Utilisateurs', icon: 'pi pi-users', command: () => router.push('/admin') },
+        { label: 'Import et export', icon: 'pi pi-database', command: () => router.push('/import') },
+      ]
+    : []),
+  {
+    label: isDark.value ? 'Thème clair' : 'Thème sombre',
+    icon: isDark.value ? 'pi pi-sun' : 'pi pi-moon',
+    command: toggleTheme,
+  },
+  { separator: true },
+  { label: 'Se déconnecter', icon: 'pi pi-sign-out', command: confirmLogout },
+])
 </script>
 
 <template>
-  <header class="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 sticky top-0 z-50">
-    <div class="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between">
-      <button class="text-xl text-violet-600 dark:text-violet-400 cursor-pointer"
-        style="font-family: 'DepartureMono', monospace;" @click="navigate('/')">
-        ConcertsDB
-      </button>
+  <header
+    class="sticky top-0 z-50 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-gray-900/95 backdrop-blur border-b border-gray-200/70 dark:border-gray-800"
+  >
+    <div class="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
+      <RouterLink to="/" class="font-logo text-xl text-primary py-2" @click="scrollToTop('/')">ConcertsDB</RouterLink>
 
-      <!-- Desktop nav -->
-      <div class="hidden sm:flex items-center gap-2">
-        <Button icon="pi pi-calendar" size="small" rounded :text="route.path !== '/'"
-          :severity="route.path === '/' ? undefined : 'secondary'" @click="navigate('/')" aria-label="Shows" />
+      <nav aria-label="Navigation principale" class="hidden sm:flex items-center gap-1 mr-auto">
+        <RouterLink
+          v-for="link in links"
+          :key="link.to"
+          :to="link.to"
+          :aria-current="link.isActive() ? 'page' : undefined"
+          class="inline-flex items-center touch:min-h-11 px-3 py-2 rounded-lg text-sm font-medium transition-colors"
+          :class="link.isActive()
+            ? 'text-primary bg-primary/10'
+            : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'"
+          @click="scrollToTop(link.to)"
+        >
+          {{ link.label }}
+        </RouterLink>
+      </nav>
 
-        <Button v-for="link in libraryLinks" :key="link.path" :icon="`pi ${link.icon}`" size="small" rounded
-          :text="route.path !== link.path" :severity="route.path === link.path ? undefined : 'secondary'"
-          @click="navigate(link.path)" :aria-label="link.label" />
-
-        <Button v-if="isAdmin" icon="pi pi-database" size="small" rounded :text="route.path !== '/import'"
-          :severity="route.path === '/import' ? undefined : 'secondary'" @click="navigate('/import')"
-          aria-label="Import / Export" />
-        <Button v-if="isAdmin" icon="pi pi-shield" size="small" rounded :text="route.path !== '/admin'"
-          :severity="route.path === '/admin' ? undefined : 'secondary'" @click="navigate('/admin')"
-          aria-label="Admin panel" />
-
-        <span v-if="user?.name" class="text-xs text-gray-500 dark:text-gray-400 max-w-[120px] truncate">
-          {{ user.name }}
-        </span>
-
-        <Button v-if="user" icon="pi pi-sign-out" size="small" rounded text severity="secondary" @click="confirmLogout"
-          aria-label="Sign out" />
-        <Button v-else icon="pi pi-sign-in" label="Sign in" size="small" outlined severity="secondary"
-          @click="navigate('/login')" />
-
-        <Button :icon="isDark ? 'pi pi-sun' : 'pi pi-moon'" size="small" rounded text @click="toggleTheme"
-          :aria-label="isDark ? 'Switch to light mode' : 'Switch to dark mode'" />
-      </div>
-
-      <!-- Mobile: theme + burger -->
-      <div class="flex sm:hidden items-center gap-1">
-        <Button :icon="isDark ? 'pi pi-sun' : 'pi pi-moon'" size="small" rounded text @click="toggleTheme"
-          :aria-label="isDark ? 'Switch to light mode' : 'Switch to dark mode'" />
-        <Button :icon="menuOpen ? 'pi pi-times' : 'pi pi-bars'" size="small" rounded text severity="secondary"
-          @click="menuOpen = !menuOpen" aria-label="Menu" />
-      </div>
-    </div>
-
-    <!-- Mobile dropdown menu -->
-    <div v-if="menuOpen"
-      class="sm:hidden border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-4 py-3 flex flex-col gap-1">
-      <button
-        class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium w-full text-left transition-colors"
-        :class="route.path === '/'
-          ? 'badge-d-purple'
-          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'" @click="navigate('/')">
-        <i class="pi pi-calendar" />
-        Shows
-      </button>
-
-      <button v-for="link in libraryLinks" :key="link.path"
-        class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium w-full text-left transition-colors"
-        :class="route.path === link.path
-          ? `badge-d-${link.color}`
-          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'" @click="navigate(link.path)">
-        <i :class="`pi ${link.icon}`" />
-        {{ link.label }}
-      </button>
-
-      <button v-if="isAdmin"
-        class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium w-full text-left transition-colors"
-        :class="route.path === '/import'
-          ? 'badge-d-comment'
-          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'" @click="navigate('/import')">
-        <i class="pi pi-database" />
-        Import / Export
-      </button>
-
-      <button v-if="isAdmin"
-        class="flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium w-full text-left transition-colors"
-        :class="route.path === '/admin'
-          ? 'badge-d-comment'
-          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'" @click="navigate('/admin')">
-        <i class="pi pi-shield" />
-        Admin
-      </button>
-
-      <div class="border-t border-gray-200 dark:border-gray-700 mt-1 pt-2 flex items-center justify-between">
-        <span v-if="user?.name" class="text-xs text-gray-500 dark:text-gray-400 truncate">
-          {{ user.name }}
-        </span>
-        <button v-if="user"
-          class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors ml-auto"
-          @click="confirmLogout">
-          <i class="pi pi-sign-out" />
-          Sign out
-        </button>
-        <button v-else
-          class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors ml-auto"
-          @click="navigate('/login')">
-          <i class="pi pi-sign-in" />
-          Sign in
-        </button>
+      <div class="flex items-center gap-2">
+        <template v-if="user">
+          <Button
+            class="max-sm:hidden!"
+            icon="pi pi-plus"
+            label="Nouveau concert"
+            size="small"
+            @click="router.push('/event/new')"
+          />
+          <Button
+            class="max-sm:hidden!"
+            icon="pi pi-user"
+            rounded
+            text
+            severity="secondary"
+            aria-label="Menu du compte"
+            aria-haspopup="menu"
+            aria-controls="user-menu"
+            @click="userMenu?.toggle($event)"
+          />
+          <Menu id="user-menu" ref="userMenu" :model="userMenuItems" popup>
+            <template #start>
+              <p class="px-3 pt-2 pb-1 text-sm text-gray-500 dark:text-gray-400 truncate">
+                {{ user.name || user.email }}
+              </p>
+            </template>
+          </Menu>
+        </template>
+        <template v-else>
+          <!-- Signed-in users find the theme in their menu or profile -->
+          <Button
+            :icon="isDark ? 'pi pi-sun' : 'pi pi-moon'"
+            rounded
+            text
+            severity="secondary"
+            :aria-label="isDark ? 'Passer au thème clair' : 'Passer au thème sombre'"
+            @click="toggleTheme"
+          />
+          <Button
+            class="max-sm:hidden!"
+            label="Connexion"
+            size="small"
+            outlined
+            severity="secondary"
+            @click="router.push('/login')"
+          />
+        </template>
       </div>
     </div>
   </header>

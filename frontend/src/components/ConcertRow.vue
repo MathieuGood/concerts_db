@@ -1,103 +1,88 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import Button from 'primevue/button'
 import Textarea from 'primevue/textarea'
+import FieldError from './FieldError.vue'
 import ArtistSelectOrCreate from './ArtistSelectOrCreate.vue'
 import type { ConcertFormData } from '@/models/Event'
 import type { Artist } from '@/models/Artist'
 
-const props = defineProps<{
-  modelValue: ConcertFormData
-  index: number
-  artists: Artist[]
-}>()
+defineProps<{ artists: Artist[]; removable: boolean; error?: string | null }>()
+const concert = defineModel<ConcertFormData>({ required: true })
+const emit = defineEmits<{ remove: []; 'artist-saved': [artist: Artist] }>()
 
-const emit = defineEmits<{
-  'update:modelValue': [value: ConcertFormData]
-  'remove': []
-  'artist-created': [artist: Artist]
-  'artist-updated': [artist: Artist]
-}>()
+const showComments = ref(!!concert.value.comments)
+const showSetlist = ref(!!concert.value.setlist)
 
-const showComments = ref(!!props.modelValue.comments)
-const showSetlist = ref(!!props.modelValue.setlist)
-
-function update(field: keyof ConcertFormData, value: unknown) {
-  emit('update:modelValue', { ...props.modelValue, [field]: value })
+function update<K extends keyof ConcertFormData>(field: K, value: ConcertFormData[K]) {
+  concert.value = { ...concert.value, [field]: value }
 }
+
+const toggleClass = (active: boolean) => [
+  'min-h-8 touch:min-h-11 px-3 rounded-full inline-flex items-center gap-1.5 text-sm cursor-pointer transition-colors',
+  active
+    ? 'bg-primary/10 text-primary font-medium'
+    : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800',
+]
 </script>
 
 <template>
-  <div class="border-b border-gray-100 dark:border-gray-800 last:border-0">
-    <!-- Artist row -->
-    <div class="flex items-center gap-2 px-3 pt-2 pb-1">
-      <span class="text-xs text-gray-400 w-4 shrink-0 text-center select-none">{{ index + 1 }}</span>
+  <div class="py-3 space-y-1">
+    <div class="flex items-start gap-1">
       <ArtistSelectOrCreate
         class="flex-1 min-w-0"
-        :model-value="modelValue.artist_id"
+        :model-value="concert.artist_id"
         :artists="artists"
+        :invalid="!!error"
         @update:model-value="update('artist_id', $event)"
-        @artist-created="emit('artist-created', $event)"
-        @artist-updated="emit('artist-updated', $event)"
+        @saved="emit('artist-saved', $event)"
       />
-    </div>
-    <!-- Action row -->
-    <div class="flex items-center gap-1 px-3 pb-2 pl-9">
-      <button
-        :title="showComments ? 'Hide comments' : 'Comments'"
-        :class="['w-7 h-7 flex items-center justify-center rounded transition-colors',
-          modelValue.comments ? 'text-d-cyan' : 'text-gray-300 dark:text-gray-600 hover:text-gray-500']"
-        @click="showComments = !showComments"
-      >
-        <i class="pi pi-comment text-xs" />
-      </button>
-      <button
-        :title="showSetlist ? 'Hide setlist' : 'Setlist'"
-        :class="['w-7 h-7 flex items-center justify-center rounded transition-colors',
-          modelValue.setlist ? 'text-d-purple' : 'text-gray-300 dark:text-gray-600 hover:text-gray-500']"
-        @click="showSetlist = !showSetlist"
-      >
-        <i class="pi pi-list text-xs" />
-      </button>
-      <button
-        :title="modelValue.i_played ? 'I performed (click to unmark)' : 'I performed'"
-        :class="['w-7 h-7 flex items-center justify-center rounded transition-colors',
-          modelValue.i_played ? 'text-amber-500' : 'text-gray-300 dark:text-gray-600 hover:text-gray-500']"
-        @click="update('i_played', !modelValue.i_played)"
-      >
-        <i class="pi pi-microphone text-xs" />
-      </button>
-      <div class="flex-1" />
-      <button
-        title="Remove"
-        class="w-7 h-7 flex items-center justify-center rounded text-gray-300 dark:text-gray-600 hover:text-red-400 transition-colors"
+      <Button
+        v-if="removable"
+        icon="pi pi-times"
+        text
+        rounded
+        severity="secondary"
+        aria-label="Retirer cet artiste"
         @click="emit('remove')"
-      >
-        <i class="pi pi-times text-xs" />
+      />
+    </div>
+    <FieldError :message="error" />
+
+    <div class="flex flex-wrap items-center gap-1 -ml-3">
+      <button type="button" :aria-pressed="concert.i_played" :class="toggleClass(concert.i_played)"
+        @click="update('i_played', !concert.i_played)">
+        <i class="pi pi-microphone text-xs!" aria-hidden="true" />J'ai joué
+      </button>
+      <button type="button" :aria-expanded="showComments" :class="toggleClass(!!concert.comments)"
+        @click="showComments = !showComments">
+        <i class="pi pi-comment text-xs!" aria-hidden="true" />Commentaire
+      </button>
+      <button type="button" :aria-expanded="showSetlist" :class="toggleClass(!!concert.setlist)"
+        @click="showSetlist = !showSetlist">
+        <i class="pi pi-list text-xs!" aria-hidden="true" />Setlist
       </button>
     </div>
 
-    <!-- Comments (collapsible) -->
-    <div v-if="showComments" class="px-3 pb-2 pl-9">
-      <Textarea
-        :model-value="modelValue.comments"
-        placeholder="Comments"
-        rows="2"
-        auto-resize
-        class="w-full text-sm"
-        @update:model-value="update('comments', $event)"
-      />
-    </div>
-
-    <!-- Setlist (collapsible) -->
-    <div v-if="showSetlist" class="px-3 pb-2 pl-9">
-      <Textarea
-        :model-value="modelValue.setlist"
-        placeholder="Setlist (one song per line)"
-        rows="5"
-        auto-resize
-        class="w-full text-sm font-mono"
-        @update:model-value="update('setlist', $event)"
-      />
-    </div>
+    <Textarea
+      v-if="showComments"
+      :model-value="concert.comments"
+      aria-label="Commentaire sur ce concert"
+      placeholder="Commentaire"
+      rows="2"
+      auto-resize
+      fluid
+      @update:model-value="update('comments', $event ?? '')"
+    />
+    <Textarea
+      v-if="showSetlist"
+      :model-value="concert.setlist"
+      aria-label="Setlist"
+      placeholder="Un morceau par ligne"
+      rows="5"
+      auto-resize
+      fluid
+      @update:model-value="update('setlist', $event ?? '')"
+    />
   </div>
 </template>

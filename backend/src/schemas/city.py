@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict
 from schemas.country import CountryResponse
+from schemas.name import Name
 
 
 class CityBase(BaseModel):
@@ -8,7 +9,7 @@ class CityBase(BaseModel):
 
 
 class CityCreate(CityBase):
-    pass
+    name: Name
 
 
 class CityResponse(BaseModel):

@@ -12,28 +12,28 @@ router = APIRouter()
 
 
 @router.get("/country/", response_model=ApiResponse[List[CountryResponse]])
-async def get_all_countries(db: Session = Depends(get_db)):
+def get_all_countries(db: Session = Depends(get_db)):
     return ApiResponse(success=True, data=get_all(db))
 
 
 @router.get("/country/{country_id}", response_model=ApiResponse[CountryResponse])
-async def get_country(country_id: int, db: Session = Depends(get_db)):
+def get_country(country_id: int, db: Session = Depends(get_db)):
     return ApiResponse(success=True, data=get(db, country_id))
 
 
 @router.post("/country/", response_model=ApiResponse[CountryResponse])
-async def create_country(country: CountryCreate, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def create_country(country: CountryCreate, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     return ApiResponse(success=True, data=create(db, country))
 
 
 @router.put("/country/{country_id}", response_model=ApiResponse[CountryResponse])
-async def update_country(
+def update_country(
     country_id: int, country: CountryCreate, db: Session = Depends(get_db), _: User = Depends(get_current_user)
 ):
     return ApiResponse(success=True, data=update(db, country_id, country))
 
 
 @router.delete("/country/{country_id}")
-async def delete_country(country_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def delete_country(country_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     result = delete(db, country_id)
     return ApiResponse(success=True, data=None, message=result["message"])

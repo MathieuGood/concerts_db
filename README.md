@@ -2,23 +2,22 @@
 
 A personal app to log every concert I've been to — artists, venues, setlists, festivals, who I went with.
 
-Live at [concerts.mathieubon.com](https://concerts.mathieubon.com). Browsing is open to all, writing requires a login.
+Live at [concerts.mathieubon.com](https://concerts.mathieubon.com). Browsing is open to all, writing requires a login. Comments and attendees are only visible to the event's owner and admins.
 
 ## Stack
 
 - **Backend** — FastAPI, SQLAlchemy 2.0, SQLite, JWT auth
-- **Frontend** — Vue 3 + TypeScript, PrimeVue, Tailwind
+- **Frontend** — Vue 3 + TypeScript, PrimeVue, Tailwind (UI in French)
 
 ## Run locally
 
-### Docker (recommended)
+### Docker
+
+Same images as production, on http://localhost:8082. `backend/.env` must exist, with the database in the mounted `./data` folder: `DATABASE_URI=sqlite+pysqlite:////data/concerts_db.sqlite`.
 
 ```bash
-# Build and start containers (backend + frontend)
-docker compose up --build
-
-# Stop and remove containers
-docker compose down -v
+docker compose -f docker-compose.prod.yml up --build
+docker compose -f docker-compose.prod.yml down
 ```
 
 ### Manually starting up backend and frontend servers
@@ -40,6 +39,15 @@ DATABASE_URI=sqlite+pysqlite:////tmp/concerts_db.sqlite
 SECRET_KEY=<openssl rand -hex 32>
 ```
 
+### Tests
+
+```bash
+cd backend && uv run pytest
+cd frontend && npm run type-check && npm run build-only
+```
+
+GitHub Actions runs them on every pull request, and before each deploy from `main`.
+
 ### Seeding dev with a prod CSV snapshot
 
 Set `DEV=true` in `backend/.env`, then drop a CSV export into `dataset/` at the project root (gitignored):
@@ -55,10 +63,11 @@ On every backend start: full DB reset + import of the most recent `*.csv` in `da
 
 ## What's in it
 
-- Events list with search, mobile cards / desktop table
-- Event form with artist / venue / festival type-ahead + inline create
-- Library views for artists, venues, cities, countries, festivals
+- Events list with search, filters and infinite scroll
+- Event page and form with artist / venue / festival pickers + inline create
+- Library pages for artists, venues, cities, countries, festivals
 - Per-user private attendees
-- Stats: histograms and counts
+- Stats: charts and counts
+- Profile: password and theme
 - Admin panel: user management
-- CSV import / export
+- CSV import / export, and `backend/src/scripts/backup_db.py` for full database backups

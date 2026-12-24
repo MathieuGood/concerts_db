@@ -1,5 +1,5 @@
 export interface Attendee {
   id: number
   firstname: string
-  lastname?: string
+  lastname?: string | null
 }

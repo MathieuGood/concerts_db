@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import InputText from 'primevue/inputtext'
-import Password from 'primevue/password'
 import Button from 'primevue/button'
+import PasswordField from '@/components/PasswordField.vue'
 import { login, saveSession } from '@/services/authService'
+import { ApiError } from '@/services/api'
 import { useAuth } from '@/composables/useAuth'
 
+const route = useRoute()
 const router = useRouter()
 const { setUser } = useAuth()
 
@@ -15,6 +17,12 @@ const password = ref('')
 const error = ref('')
 const loading = ref(false)
 
+/** Page asked for before signing in; only paths of this app are accepted. */
+function redirectTarget(): string {
+  const target = route.query.redirect
+  return typeof target === 'string' && /^\/(?![/\\])/.test(target) ? target : '/'
+}
+
 async function submit() {
   error.value = ''
   loading.value = true
@@ -22,9 +30,10 @@ async function submit() {
     const data = await login(email.value, password.value)
     saveSession(data)
     setUser(data.user)
-    router.push('/')
+    router.replace(redirectTarget())
   } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : 'Login failed'
+    if (e instanceof ApiError && e.status === 401) error.value = 'E-mail ou mot de passe incorrect.'
+    else error.value = e instanceof Error ? e.message : 'Connexion impossible.'
   } finally {
     loading.value = false
   }
@@ -32,25 +41,23 @@ async function submit() {
 </script>
 
 <template>
-  <div class="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950 px-4">
-    <div class="w-full max-w-sm bg-white dark:bg-gray-900 rounded-2xl shadow p-8">
-      <h1 class="text-2xl font-bold text-violet-600 dark:text-violet-400 mb-6 text-center">🎸 Concerts</h1>
+  <div class="max-w-sm mx-auto pt-8 sm:pt-20">
+    <h1 class="text-2xl font-semibold tracking-tight">Connexion</h1>
+    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+      {{ route.query.expired ? 'Votre session a expiré, reconnectez-vous.' : 'Pour ajouter et modifier vos concerts.' }}
+    </p>
 
-      <form @submit.prevent="submit" class="flex flex-col gap-4">
-        <div class="flex flex-col gap-1">
-          <label class="text-sm font-medium text-gray-700 dark:text-gray-300">Email</label>
-          <InputText v-model="email" type="email" placeholder="you@example.com" class="w-full" autocomplete="email" required />
-        </div>
+    <form class="mt-8 flex flex-col gap-5" @submit.prevent="submit">
+      <div class="flex flex-col gap-1.5">
+        <label for="login-email" class="text-sm font-medium">E-mail</label>
+        <InputText id="login-email" v-model="email" type="email" fluid autocomplete="email" required />
+      </div>
 
-        <div class="flex flex-col gap-1">
-          <label class="text-sm font-medium text-gray-700 dark:text-gray-300">Password</label>
-          <Password v-model="password" :feedback="false" toggleMask class="w-full" inputClass="w-full" placeholder="••••••••" required />
-        </div>
+      <PasswordField v-model="password" label="Mot de passe" autocomplete="current-password" />
 
-        <p v-if="error" class="text-sm text-red-500">{{ error }}</p>
+      <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
 
-        <Button type="submit" label="Sign in" :loading="loading" class="w-full mt-2" />
-      </form>
-    </div>
+      <Button type="submit" label="Se connecter" :loading="loading" fluid />
+    </form>
   </div>
 </template>

@@ -5,7 +5,7 @@ import type { Attendee } from './Attendee'
 
 export interface Event {
   id: number
-  user_id: number
+  user_id: number | null
   name?: string
   event_date: string
   comments: string
@@ -18,19 +18,11 @@ export interface Event {
 }
 
 export interface ConcertFormData {
+  /** Local identity of the form row; never sent to the API. */
+  key: number
   id: number | null
   artist_id: number | null
   comments: string
   setlist: string
   i_played: boolean
-}
-
-export interface EventFormData {
-  name: string
-  event_date: Date | null
-  comments: string
-  venue_id: number | null
-  festival_id: number | null
-  attendees_ids: number[]
-  concerts: ConcertFormData[]
 }
