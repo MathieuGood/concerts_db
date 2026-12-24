@@ -20,7 +20,7 @@ const account = computed(() =>
 <template>
   <nav
     aria-label="Navigation principale"
-    class="sm:hidden fixed bottom-0 inset-x-0 z-40 h-(--tabbar-height) pb-[env(safe-area-inset-bottom)] flex bg-white/95 dark:bg-gray-900/95 backdrop-blur border-t border-gray-200/70 dark:border-gray-800"
+    class="sm:hidden fixed bottom-0 inset-x-0 z-40 h-(--tabbar-height) pb-[env(safe-area-inset-bottom)] flex bg-gray-50 dark:bg-gray-950 border-t border-gray-200/70 dark:border-gray-800"
   >
     <template v-for="tab in [concerts, library, null, stats, account]" :key="tab?.to ?? 'new'">
       <RouterLink

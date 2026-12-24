@@ -34,7 +34,7 @@ const userMenuItems = computed<MenuItem[]>(() => [
 
 <template>
   <header
-    class="sticky top-0 z-50 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-gray-900/95 backdrop-blur border-b border-gray-200/70 dark:border-gray-800"
+    class="sticky top-0 z-50 pt-[env(safe-area-inset-top)] bg-gray-50 dark:bg-gray-950 sm:bg-white/95 sm:dark:bg-gray-900/95 sm:backdrop-blur border-b border-gray-200/70 dark:border-gray-800"
   >
     <div class="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
       <RouterLink to="/" class="font-logo text-xl text-primary py-2" @click="scrollToTop('/')">ConcertsDB</RouterLink>

@@ -6,6 +6,7 @@ const isDark = ref(document.documentElement.classList.contains('dark'))
 function apply(dark: boolean) {
   isDark.value = dark
   document.documentElement.classList.toggle('dark', dark)
+  document.querySelector<HTMLMetaElement>('meta[name=theme-color]')!.content = dark ? '#1a1923' : '#f5f5f5'
 }
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
