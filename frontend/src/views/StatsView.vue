@@ -1,264 +1,287 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, shallowRef, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ProgressSpinner from 'primevue/progressspinner'
 import SelectButton from 'primevue/selectbutton'
+import LoadError from '@/components/LoadError.vue'
 import { eventService } from '@/services/eventService'
+import { useNotify } from '@/composables/useNotify'
+import { artistNames, festivalName, formatDate, plural } from '@/utils/format'
 import type { Event } from '@/models/Event'
 
+const route = useRoute()
 const router = useRouter()
-const events = ref<Event[]>([])
+const notify = useNotify()
+
+const events = shallowRef<Event[]>([])
 const loading = ref(true)
-const selectedYear = ref<number | null>(null)
+const loadError = ref('')
+
+const yearOf = (e: Event) => Number(e.event_date.slice(0, 4))
+const isPlayed = (e: Event) => e.concerts.some((c) => c.i_played)
 
 type PlayedFilter = 'all' | 'played' | 'not_played'
-const playedFilter = ref<PlayedFilter>('all')
-const playedOptions: { icon: string; label: string; value: PlayedFilter }[] = [
-  { icon: 'pi pi-bars', label: 'All shows', value: 'all' },
-  { icon: 'pi pi-microphone', label: 'Played', value: 'played' },
-  { icon: 'pi pi-eye', label: 'Not played', value: 'not_played' },
+// The year and the filter live in the URL, to be found again when coming back from a concert.
+const playedFilter = computed<PlayedFilter>({
+  get: () => (route.query.scene === 'oui' ? 'played' : route.query.scene === 'non' ? 'not_played' : 'all'),
+  set: (value) => {
+    const scene = value === 'all' ? undefined : value === 'played' ? 'oui' : 'non'
+    router.replace({ query: { ...route.query, scene } })
+  },
+})
+const playedOptions: { label: string; value: PlayedFilter }[] = [
+  { label: 'Tous', value: 'all' },
+  { label: 'Sur scène', value: 'played' },
+  { label: 'Dans le public', value: 'not_played' },
 ]
+const hasPlayedEvents = computed(() => events.value.some(isPlayed))
 
-const filteredEvents = computed(() => {
-  if (playedFilter.value === 'played') return events.value.filter(e => e.concerts.some(c => c.i_played))
-  if (playedFilter.value === 'not_played') return events.value.filter(e => !e.concerts.some(c => c.i_played))
-  return events.value
+const filteredEvents = computed(() =>
+  playedFilter.value === 'all'
+    ? events.value
+    : events.value.filter((e) => isPlayed(e) === (playedFilter.value === 'played')),
+)
+
+/** The latest year with a concert, until one is chosen. */
+const selectedYear = computed<number>({
+  get: () => Number(route.query.annee) || Math.max(...filteredEvents.value.map(yearOf)),
+  set: (year) => { router.replace({ query: { ...route.query, annee: String(year) } }) },
 })
 
-onMounted(async () => {
+async function load() {
+  loading.value = true
+  loadError.value = ''
   try {
     events.value = await eventService.getAll()
-    if (events.value.length > 0) {
-      const years = events.value.map(e => parseInt(e.event_date.slice(0, 4)))
-      selectedYear.value = Math.max(...years)
-    }
+  } catch (e: unknown) {
+    loadError.value = e instanceof Error ? e.message : 'Erreur inconnue.'
+    notify.error('Chargement impossible', e)
   } finally {
     loading.value = false
   }
-})
-
-// ── Band colors ───────────────────────────────────────────────────────────────
-
-const BAND_PALETTE = ['#f59e0b', '#10b981', '#ef4444', '#3b82f6', '#ec4899']
-
-const allBandNames = computed(() => {
-  const names = new Set<string>()
-  for (const e of filteredEvents.value) {
-    for (const c of e.concerts) {
-      if (c.i_played && c.artist?.name) names.add(c.artist.name)
-    }
-  }
-  return Array.from(names).sort()
-})
-
-function bandColor(name: string): string {
-  const idx = allBandNames.value.indexOf(name)
-  return BAND_PALETTE[idx % BAND_PALETTE.length] ?? BAND_PALETTE[0] ?? '#f59e0b'
 }
+onMounted(load)
 
-// ── Year stats ────────────────────────────────────────────────────────────────
+// ── Bands played with ─────────────────────────────────────────────────────────
+// Computed on every event, so that a band keeps its shade whatever the filter.
+const playedBand = (e: Event) => e.concerts.find((c) => c.i_played)?.artist?.name
+const OTHERS = 'Autres groupes'
+const MAX_SHADES = 3
 
+const bands = computed(() => {
+  const counts = new Map<string, number>()
+  for (const e of events.value) {
+    const name = playedBand(e)
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const names = [...counts].sort(([a, m], [b, n]) => n - m || a.localeCompare(b, 'fr')).map(([name]) => name)
+  return names.length > MAX_SHADES ? [...names.slice(0, MAX_SHADES - 1), OTHERS] : names
+})
+
+// ── Year chart ────────────────────────────────────────────────────────────────
+
+/** Every year between the first and the last concert, including those without any. */
 const yearStats = computed(() => {
-  const map = new Map<number, Map<string, number>>()
+  const all = events.value.map(yearOf)
+  const first = Math.min(...all)
+  const stats = Array.from({ length: Math.max(...all) - first + 1 }, (_, i) => ({
+    year: first + i,
+    count: 0,
+    perBand: bands.value.map(() => 0),
+  }))
   for (const e of filteredEvents.value) {
-    const y = parseInt(e.event_date.slice(0, 4))
-    if (!map.has(y)) map.set(y, new Map())
-    const bandMap = map.get(y)!
-    const playedConcert = e.concerts.find(c => c.i_played)
-    const key = playedConcert?.artist?.name ?? '__attended__'
-    bandMap.set(key, (bandMap.get(key) ?? 0) + 1)
+    const stat = stats[yearOf(e) - first]!
+    stat.count++
+    if (!isPlayed(e)) continue
+    const band = bands.value.indexOf(playedBand(e) ?? '')
+    stat.perBand[band < 0 ? bands.value.length - 1 : band]!++
   }
-  return Array.from(map.entries())
-    .map(([year, bandMap]) => {
-      const count = Array.from(bandMap.values()).reduce((a, b) => a + b, 0)
-      const bands = Array.from(bandMap.entries())
-        .filter(([k]) => k !== '__attended__')
-        .map(([name, count]) => ({ name, count }))
-      const attended = bandMap.get('__attended__') ?? 0
-      return { year, count, bands, attended }
-    })
-    .sort((a, b) => a.year - b.year)
+  return stats
 })
 
-const maxYearCount = computed(() => Math.max(...yearStats.value.map(y => y.count), 1))
+const sum = (counts: number[]) => counts.reduce((total, n) => total + n, 0)
+const maxYearCount = computed(() => Math.max(...yearStats.value.map((y) => y.count), 1))
+/** "’06" rather than "2006" once four digits no longer fit under a bar. */
+const shortYears = computed(() => yearStats.value.length > 20)
 
-// ── Month breakdown for selected year ────────────────────────────────────────
+// On touch screens the chart may be wider than its card: it scrolls, and fades where it goes on.
+const chartRef = ref<HTMLElement | null>(null)
+const fade = ref({ left: false, right: false })
 
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-]
+function updateFade() {
+  const el = chartRef.value
+  if (!el) return
+  fade.value = { left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 }
+}
 
-const monthBoxes = computed(() => {
-  if (!selectedYear.value) return []
-  return MONTHS.map((name, idx) => {
-    const prefix = `${selectedYear.value}-${String(idx + 1).padStart(2, '0')}`
-    const monthEvents = filteredEvents.value
-      .filter(e => e.event_date.startsWith(prefix))
-      .sort((a, b) => a.event_date.localeCompare(b.event_date))
-    return { name, monthIdx: idx, events: monthEvents }
-  }).filter(m => m.events.length > 0)
+watch(chartRef, (el, _, onCleanup) => {
+  if (!el) return
+  const selected = el.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (selected) el.scrollLeft = selected.offsetLeft - (el.clientWidth - selected.offsetWidth) / 2
+  const observer = new ResizeObserver(updateFade)
+  observer.observe(el)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
+// ── Month breakdown for selected year ─────────────────────────────────────────
+
+const months = computed(() => {
+  const groups = new Map<string, Event[]>()
+  const yearEvents = filteredEvents.value
+    .filter((e) => yearOf(e) === selectedYear.value)
+    .sort((a, b) => a.event_date.localeCompare(b.event_date))
+  for (const e of yearEvents) {
+    const name = formatDate(e.event_date, { month: 'long' })
+    groups.set(name, [...(groups.get(name) ?? []), e])
+  }
+  return [...groups].map(([name, monthEvents]) => ({ name, events: monthEvents }))
 })
-
-const yearTotal = computed(() => monthBoxes.value.reduce((s, m) => s + m.events.length, 0))
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function artistNames(event: Event): string {
-  return event.concerts.map(c => c.artist?.name ?? '—').join(', ')
-}
-
-function dayNum(dateStr: string): string {
-  return String(parseInt(dateStr.slice(8, 10)))
-}
-
-function playedBand(event: Event): string | null {
-  return event.concerts.find(c => c.i_played)?.artist?.name ?? null
-}
+const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.length, 0))
 </script>
 
 <template>
   <div class="space-y-6">
-    <div v-if="loading" class="flex justify-center py-16">
-      <ProgressSpinner style="width:40px;height:40px" />
+    <div class="flex min-h-11 items-center">
+      <h1 class="text-2xl font-semibold tracking-tight">Stats</h1>
     </div>
 
+    <div v-if="loading" class="flex justify-center py-16">
+      <ProgressSpinner class="size-10!" aria-label="Chargement" />
+    </div>
+
+    <LoadError v-else-if="loadError" :message="loadError" @retry="load" />
+
+    <p v-else-if="!events.length" class="py-20 text-center font-medium">Aucun concert pour le moment</p>
+
     <template v-else>
+      <SelectButton
+        v-if="hasPlayedEvents"
+        v-model="playedFilter"
+        :options="playedOptions"
+        option-label="label"
+        option-value="value"
+        :allow-empty="false"
+        aria-label="Filtrer les concerts"
+        class="played-filter"
+      />
 
-      <!-- ── Bar chart ──────────────────────────────────────────────────────── -->
-      <div class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-        <div class="flex items-center justify-between mb-4">
-          <h2 class="font-semibold text-gray-800 dark:text-gray-100">Shows per year</h2>
-          <div class="flex items-center gap-2">
-            <SelectButton v-model="playedFilter" :options="playedOptions" optionLabel="label" optionValue="value"
-              :allowEmpty="false" size="small" class="shrink-0"
-              :pt="{ pcToggleButton: { root: { class: '!px-2.5' } } }">
-              <template #option="{ option }">
-                <i :class="option.icon" v-tooltip.bottom="option.label" />
+      <section class="rounded-xl bg-white dark:bg-gray-900 py-4">
+        <div class="flex items-baseline justify-between gap-3 px-4">
+          <h2 class="font-semibold">Concerts par année</h2>
+          <span class="text-sm text-gray-500 dark:text-gray-400">{{ plural(filteredEvents.length, 'concert') }}</span>
+        </div>
+
+        <div
+          ref="chartRef"
+          class="chart relative mt-2 px-2 flex overflow-x-auto"
+          :class="{ 'fade-left': fade.left, 'fade-right': fade.right }"
+          @scroll.passive="updateFade"
+        >
+          <button
+            v-for="stat in yearStats"
+            :key="stat.year"
+            type="button"
+            :aria-pressed="selectedYear === stat.year"
+            :aria-label="`${stat.year} : ${plural(stat.count, 'concert')}`"
+            :title="`${stat.year} : ${plural(stat.count, 'concert')}`"
+            class="group flex-1 min-w-0 touch:min-w-11 h-44 px-0.5 touch:px-1 pb-1 flex flex-col items-center justify-end gap-1.5 rounded-lg cursor-pointer -outline-offset-2! tabular-nums"
+            @click="selectedYear = stat.year"
+          >
+            <template v-if="stat.count">
+              <span
+                class="text-xs"
+                :class="selectedYear === stat.year ? 'font-semibold' : 'text-gray-500 dark:text-gray-400'"
+              >{{ stat.count }}</span>
+              <span
+                class="w-full max-w-8 flex flex-col gap-0.5 rounded overflow-hidden transition-opacity"
+                :class="selectedYear === stat.year ? '' : 'opacity-50 group-hover:opacity-80'"
+                :style="{ height: `${Math.max((stat.count / maxYearCount) * 112, 4)}px` }"
+              >
+                <template v-for="(count, i) in stat.perBand" :key="i">
+                  <span v-if="count" :class="`band-${i}`" :style="{ flex: count }" />
+                </template>
+                <span
+                  v-if="stat.count > sum(stat.perBand)"
+                  class="bg-gray-400 dark:bg-gray-500"
+                  :style="{ flex: stat.count - sum(stat.perBand) }"
+                />
+              </span>
+            </template>
+            <span
+              class="text-xs"
+              :class="selectedYear === stat.year ? 'font-semibold text-primary' : 'text-gray-500 dark:text-gray-400'"
+            >
+              <template v-if="shortYears">
+                <span class="touch:hidden">’{{ String(stat.year).slice(2) }}</span>
+                <span class="hidden touch:inline">{{ stat.year }}</span>
               </template>
-            </SelectButton>
-            <span class="text-xs text-gray-400">{{ filteredEvents.length }} total</span>
-          </div>
-        </div>
-
-        <!-- Bars -->
-        <div class="flex items-end gap-1 h-28">
-          <div v-for="stat in yearStats" :key="stat.year" class="flex-1 flex flex-col items-center gap-1 min-w-0">
-            <!-- Count label -->
-            <span class="text-[10px] leading-none transition-colors"
-              :class="selectedYear === stat.year ? 'text-d-purple font-semibold' : 'text-gray-400'">
-              {{ stat.count }}
+              <template v-else>{{ stat.year }}</template>
             </span>
-            <!-- Bar (stacked segments) -->
-            <div class="w-full rounded-t cursor-pointer overflow-hidden"
-              :style="{ height: `${Math.max((stat.count / maxYearCount) * 80, 4)}px` }"
-              @click="selectedYear = stat.year">
-              <div class="h-full flex flex-col">
-                <!-- Played segments — one per band, at the top -->
-                <div v-for="band in stat.bands" :key="band.name" class="transition-opacity" :style="{
-                  height: `${(band.count / stat.count) * 100}%`,
-                  background: bandColor(band.name),
-                  opacity: selectedYear === stat.year ? 1 : 0.65,
-                }" />
-                <!-- Attended segment — at the bottom -->
-                <div v-if="stat.attended > 0" class="transition-colors" :style="{
-                  height: `${(stat.attended / stat.count) * 100}%`,
-                  background: selectedYear === stat.year
-                    ? 'var(--d-purple)'
-                    : 'color-mix(in srgb, var(--d-purple) 25%, transparent)',
-                }" />
-              </div>
-            </div>
-            <!-- Year label -->
-            <span class="text-[10px] leading-none truncate w-full text-center transition-colors" :class="selectedYear === stat.year
-              ? 'font-bold text-d-purple'
-              : 'text-gray-400 dark:text-gray-500'">
-              {{ stat.year }}
-            </span>
-          </div>
+          </button>
         </div>
 
-        <!-- Legend -->
-        <div v-if="allBandNames.length > 0"
-          class="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
-          <div v-for="name in allBandNames" :key="name" class="flex items-center gap-1.5">
-            <span class="w-2.5 h-2.5 rounded-sm shrink-0" :style="{ background: bandColor(name) }" />
-            <span class="text-xs text-gray-600 dark:text-gray-400">{{ name }}</span>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <span class="w-2.5 h-2.5 rounded-sm shrink-0"
-              style="background: color-mix(in srgb, var(--d-purple) 40%, transparent)" />
-            <span class="text-xs text-gray-600 dark:text-gray-400">Attending</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- ── Year detail ────────────────────────────────────────────────────── -->
-      <div v-if="selectedYear">
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="font-semibold text-gray-800 dark:text-gray-100">
-            {{ selectedYear }}
-          </h2>
-          <span class="text-xs text-gray-400">
-            {{ yearTotal }} show{{ yearTotal !== 1 ? 's' : '' }}
+        <div v-if="hasPlayedEvents" class="flex flex-wrap gap-x-4 gap-y-1.5 px-4 mt-3 text-xs text-gray-500 dark:text-gray-400">
+          <span v-for="(band, i) in bands" :key="band" class="flex items-center gap-1.5">
+            <span class="size-2.5 rounded-sm" :class="`band-${i}`" />{{ band === OTHERS ? band : `Sur scène avec ${band}` }}
           </span>
+          <span class="flex items-center gap-1.5"><span class="size-2.5 rounded-sm bg-gray-400 dark:bg-gray-500" />Dans le public</span>
+        </div>
+      </section>
+
+      <section v-if="Number.isFinite(selectedYear)" aria-live="polite">
+        <div class="flex items-baseline justify-between mb-3">
+          <h2 class="text-lg font-semibold tabular-nums">{{ selectedYear }}</h2>
+          <span class="text-sm text-gray-500 dark:text-gray-400">{{ plural(yearTotal, 'concert') }}</span>
         </div>
 
-        <!-- No shows this year -->
-        <p v-if="monthBoxes.length === 0" class="text-sm text-gray-400 text-center py-8">
-          No shows in {{ selectedYear }}.
+        <p v-if="!months.length" class="py-8 text-center text-sm text-gray-500 dark:text-gray-400">
+          {{ playedFilter === 'all' ? `Aucun concert en ${selectedYear}.` : `Aucun concert en ${selectedYear} avec ce filtre.` }}
         </p>
 
-        <!-- Month grid -->
-        <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          <div v-for="month in monthBoxes" :key="month.monthIdx"
-            class="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-            <!-- Month header -->
-            <div
-              class="flex items-center justify-between px-4 py-2.5 border-b border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50">
-              <span class="text-sm font-semibold text-gray-700 dark:text-gray-200">{{ month.name }}</span>
-              <span class="text-xs font-medium text-d-purple">
-                {{ month.events.length }} show{{ month.events.length !== 1 ? 's' : '' }}
+        <div v-else class="grid sm:grid-cols-2 gap-4 items-start">
+          <div v-for="month in months" :key="month.name" class="rounded-xl bg-white dark:bg-gray-900 overflow-hidden">
+            <h3 class="px-4 pt-3 pb-1 text-sm font-medium text-gray-500 dark:text-gray-400 first-letter:uppercase">{{ month.name }}</h3>
+            <RouterLink
+              v-for="event in month.events"
+              :key="event.id"
+              :to="`/event/${event.id}`"
+              class="flex items-start gap-3 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800/50 -outline-offset-2! transition-colors"
+            >
+              <span class="w-6 shrink-0 font-semibold tabular-nums">{{ formatDate(event.event_date, { day: 'numeric' }) }}</span>
+              <span class="flex-1 min-w-0">
+                <span class="block font-medium truncate">{{ artistNames(event) }}</span>
+                <span class="block text-sm text-gray-500 dark:text-gray-400 truncate">
+                  {{ [event.venue?.name, event.venue?.city?.name].filter(Boolean).join(', ') }}
+                </span>
+                <span v-if="event.festival" class="block text-xs text-gray-500 dark:text-gray-400 truncate">
+                  {{ festivalName(event.festival) }}
+                </span>
+                <span v-if="isPlayed(event)" class="block text-xs font-medium text-primary truncate">
+                  <i class="pi pi-microphone text-xs!" aria-hidden="true" /> Sur scène avec {{ playedBand(event) }}
+                </span>
               </span>
-            </div>
-
-            <!-- Show list -->
-            <div v-for="event in month.events" :key="event.id"
-              class="flex items-start gap-3 px-4 py-2.5 border-b border-gray-50 dark:border-gray-800/50 last:border-0 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/30 active:opacity-70 transition-colors"
-              @click="router.push(`/event/${event.id}`)">
-              <!-- Day number -->
-              <span class="text-xs font-mono font-semibold text-d-purple w-5 shrink-0 pt-0.5">
-                {{ dayNum(event.event_date) }}
-              </span>
-
-              <!-- Content -->
-              <div class="flex-1 min-w-0">
-                <p class="text-sm font-medium text-gray-900 dark:text-gray-100 truncate leading-snug">
-                  {{ artistNames(event) || event.name || '—' }}
-                </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400 truncate mt-0.5">
-                  {{ event.venue?.name }}<span v-if="event.venue?.city?.name"> · {{ event.venue.city.name }}</span>
-                </p>
-                <div class="flex flex-wrap gap-1.5 mt-1">
-                  <span v-if="event.festival"
-                    class="inline-block text-[10px] badge-d-red px-1.5 py-0.5 rounded-full leading-none">
-                    {{ event.festival.name }}
-                  </span>
-                  <span v-if="playedBand(event)"
-                    class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full leading-none font-medium text-white"
-                    :style="{ background: bandColor(playedBand(event)!) }">
-                    <i class="pi pi-microphone" style="font-size: 0.55rem" />
-                    {{ playedBand(event) }}
-                  </span>
-                </div>
-              </div>
-
-              <i class="pi pi-arrow-right text-xs text-gray-300 shrink-0 mt-1" />
-            </div>
+            </RouterLink>
           </div>
         </div>
-      </div>
-
+      </section>
     </template>
   </div>
 </template>
+
+<style scoped>
+/* Shades of the accent, most played band first */
+.band-0 { background: var(--p-primary-600); }
+.band-1 { background: var(--p-primary-400); }
+.band-2 { background: var(--p-primary-800); }
+:where(.dark) .band-0 { background: var(--p-primary-400); }
+:where(.dark) .band-1 { background: var(--p-primary-600); }
+:where(.dark) .band-2 { background: var(--p-primary-100); }
+
+.chart {
+  --left: 0px;
+  --right: 0px;
+  mask-image: linear-gradient(to right, transparent, black var(--left), black calc(100% - var(--right)), transparent);
+}
+.chart.fade-left { --left: 2.5rem; }
+.chart.fade-right { --right: 2.5rem; }
+</style>

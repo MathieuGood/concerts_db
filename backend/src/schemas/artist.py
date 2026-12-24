@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict
 from typing import Optional
 from schemas.country import CountryResponse
+from schemas.name import Name
 
 
 class ArtistBase(BaseModel):
@@ -9,7 +10,7 @@ class ArtistBase(BaseModel):
 
 
 class ArtistCreate(ArtistBase):
-    pass
+    name: Name
 
 
 class ArtistResponse(ArtistBase):

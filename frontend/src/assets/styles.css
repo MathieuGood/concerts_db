@@ -3,10 +3,17 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Phones, and tablets or phones in landscape whatever their width: targets need 44px */
+@custom-variant touch {
+  @media (max-width: 639px), (pointer: coarse) {
+    @slot;
+  }
+}
+
 /* Dracula-inspired warm gray — replaces Tailwind's cold neutral grays.
    Light mode: creamy off-white (Dracula foreground) → warm mid-grays
    Dark mode: gray-900 = Dracula #282a36, gray-950 = near-black page bg */
-@theme {
+@theme static { /* static: always emitted, main.ts builds the PrimeVue surfaces on them */
   /* Warm neutral grays — light side tuned to Alucard (#F5F5F5 bg), dark side to Dracula Pro (#22212C bg) */
   --color-gray-50:  #f5f5f5;
   --color-gray-100: #eeecea;
@@ -21,51 +28,11 @@
   --color-gray-950: #1a1923;
 }
 
-/* ── Dracula Pro palette ──────────────────────────────────────────────────────
-   Light mode = Alucard (inverted), Dark mode = Dracula Pro.
-   CSS vars switch automatically via .dark class on <html>.
-   ─────────────────────────────────────────────────────────────────────────── */
-:root {
-  --d-purple:  #644AC9;
-  --d-pink:    #A3144D;
-  --d-cyan:    #036A96;
-  --d-green:   #14710A;
-  --d-orange:  #A34D14;
-  --d-yellow:  #846E15;
-  --d-red:     #CB3A2A;
-  --d-comment: #635D97;
+/* The single accent: PrimeVue's primary, usable as text-primary, bg-primary/10… */
+@theme inline {
+  --color-primary: var(--p-primary-color);
+  --color-primary-contrast: var(--p-primary-contrast-color);
 }
-
-.dark {
-  --d-purple:  #9580FF;
-  --d-pink:    #FF80BF;
-  --d-cyan:    #80FFEA;
-  --d-green:   #8AFF80;
-  --d-orange:  #FFCA80;
-  --d-yellow:  #FFFF80;
-  --d-red:     #FF9580;
-  --d-comment: #7970A9;
-}
-
-/* Text utilities */
-.text-d-purple  { color: var(--d-purple);  }
-.text-d-pink    { color: var(--d-pink);    }
-.text-d-cyan    { color: var(--d-cyan);    }
-.text-d-green   { color: var(--d-green);   }
-.text-d-orange  { color: var(--d-orange);  }
-.text-d-yellow  { color: var(--d-yellow);  }
-.text-d-red     { color: var(--d-red);     }
-.text-d-comment { color: var(--d-comment); }
-
-/* Badge/pill: colored bg tint + matching text — used for active nav, festival tags */
-.badge-d-purple  { background: color-mix(in srgb, var(--d-purple)  15%, transparent); color: var(--d-purple);  }
-.badge-d-pink    { background: color-mix(in srgb, var(--d-pink)    15%, transparent); color: var(--d-pink);    }
-.badge-d-cyan    { background: color-mix(in srgb, var(--d-cyan)    15%, transparent); color: var(--d-cyan);    }
-.badge-d-green   { background: color-mix(in srgb, var(--d-green)   15%, transparent); color: var(--d-green);   }
-.badge-d-orange  { background: color-mix(in srgb, var(--d-orange)  15%, transparent); color: var(--d-orange);  }
-.badge-d-yellow  { background: color-mix(in srgb, var(--d-yellow)  15%, transparent); color: var(--d-yellow);  }
-.badge-d-red     { background: color-mix(in srgb, var(--d-red)     15%, transparent); color: var(--d-red);     }
-.badge-d-comment { background: color-mix(in srgb, var(--d-comment) 15%, transparent); color: var(--d-comment); }
 
 @font-face {
   font-family: 'DepartureMono';
@@ -79,9 +46,38 @@
   box-sizing: border-box;
 }
 
+:root {
+  color-scheme: light;
+  /* Bottom tab bar (mobile only): what fixed or sticky elements must stay above */
+  --tabbar-height: calc(4rem + env(safe-area-inset-bottom));
+  --header-height: calc(3.5rem + env(safe-area-inset-top));
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+@media (min-width: 640px) {
+  :root {
+    --tabbar-height: 0px;
+  }
+}
+
 body {
   margin: 0;
   font-family: system-ui, -apple-system, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--p-primary-color);
+  outline-offset: 2px;
+}
+
+.font-logo {
+  font-family: 'DepartureMono', monospace;
 }
 
 /* Textarea: aligner le background sur InputText (tokens différents dans Aura) */
@@ -89,9 +85,97 @@ body {
   background: var(--p-inputtext-background);
 }
 
-/* Denser DataTable: smaller font + tighter cell padding (vertical & horizontal) */
-.p-datatable-sm td,
-.p-datatable-sm th {
-  padding: 0.2rem 0.4rem !important;
-  font-size: 0.8125rem !important;
+/* Controls are at least 44px high (and wide, for icon-only buttons). Same condition as `touch:` above. */
+@media (max-width: 639px), (pointer: coarse) {
+  .p-button {
+    min-height: 2.75rem;
+  }
+
+  .p-button-icon-only {
+    min-width: 2.75rem;
+  }
+
+  .p-select,
+  .p-multiselect,
+  .p-inputtext,
+  .p-togglebutton,
+  .p-select-option,
+  .p-multiselect-option,
+  .p-autocomplete-option,
+  .p-menu-item-link {
+    min-height: 2.75rem;
+  }
+
+  /* Below 16px, iOS zooms the page when a field gets the focus */
+  .p-inputtext,
+  .p-textarea {
+    font-size: 1rem;
+  }
+}
+
+/* Long names wrap instead of making the list wider than the screen (pages have 1.25rem margins) */
+.p-select-overlay,
+.p-multiselect-overlay,
+.p-autocomplete-overlay {
+  max-width: calc(100vw - 2.5rem);
+}
+
+.p-select-overlay .p-select-option,
+.p-multiselect-overlay .p-multiselect-option,
+.p-autocomplete-overlay .p-autocomplete-option,
+.p-select-overlay .p-button-label,
+.p-multiselect-overlay .p-button-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+@media (max-width: 639px) {
+  /* "Tous / Sur scène / Dans le public" spans the whole width */
+  .played-filter {
+    display: flex;
+    width: 100%;
+  }
+
+  .played-filter .p-togglebutton {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-inline: 0.25rem;
+    font-size: 0.875rem;
+    white-space: nowrap;
+  }
+
+  .played-filter .p-togglebutton-content {
+    padding-inline: 0.5rem;
+  }
+
+  .p-toast {
+    left: 1rem !important;
+    right: 1rem !important;
+    bottom: calc(4rem + env(safe-area-inset-bottom) + 0.75rem) !important;
+    width: auto !important;
+  }
+}
+
+.p-confirmdialog {
+  width: min(26rem, calc(100vw - 2rem));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* A frozen spinner looks like a broken page: keep it, slowly */
+  .p-progressspinner-spin,
+  .p-progressspinner-circle,
+  .pi-spin {
+    animation-duration: 3s !important;
+    animation-iteration-count: infinite !important;
+  }
 }

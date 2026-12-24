@@ -1,3 +1,5 @@
+from crud import city as city_crud
+from crud.names import reject_duplicate, renamed
 from models.venue import Venue
 from models.city import City
 from fastapi import HTTPException
@@ -14,7 +16,7 @@ def get(db: Session, venue_id: int):
         .first()
     )
     if not venue:
-        raise HTTPException(status_code=404, detail=f"Venue with ID {venue_id} not found.")
+        raise HTTPException(status_code=404, detail=f"Salle {venue_id} introuvable.")
     return venue
 
 
@@ -22,7 +24,19 @@ def get_all(db: Session):
     return db.query(Venue).options(joinedload(Venue.city).joinedload(City.country)).all()
 
 
+def _validate(db: Session, venue: VenueCreate, current: Venue | None = None) -> None:
+    city_crud.get(db, venue.city_id)
+    reject_duplicate(
+        db,
+        (Venue.name, Venue.city_id),
+        (venue.name, venue.city_id),
+        f"La salle « {venue.name} » existe déjà dans cette ville.",
+        current,
+    )
+
+
 def create(db: Session, venue: VenueCreate) -> Venue:
+    _validate(db, venue)
     try:
         new_venue = Venue(name=venue.name, city_id=venue.city_id)
         db.add(new_venue)
@@ -31,41 +45,40 @@ def create(db: Session, venue: VenueCreate) -> Venue:
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail=f"Venue '{venue.name}' already exists in this city."
+            status_code=400, detail=f"La salle « {venue.name} » existe déjà dans cette ville."
         )
 
 
 def update(db: Session, venue_id: int, venue: VenueCreate) -> Venue:
+    updated_venue = get(db, venue_id)
+    _validate(db, venue, updated_venue)
     try:
-        updated_venue = db.query(Venue).filter(Venue.id == venue_id).first()
-        if updated_venue is None:
-            raise HTTPException(status_code=404, detail=f"Venue with ID {venue_id} not found.")
-        updated_venue.name = venue.name
+        updated_venue.name = renamed(updated_venue.name, venue.name)
         updated_venue.city_id = venue.city_id
         db.commit()
         return get(db, venue_id)
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail=f"Venue '{venue.name}' already exists in this city."
+            status_code=400, detail=f"La salle « {venue.name} » existe déjà dans cette ville."
         )
 
 
 def delete(db: Session, venue_id: int):
     deleted_venue = db.query(Venue).filter(Venue.id == venue_id).first()
     if not deleted_venue:
-        return {"message": f"Venue #{venue_id} does not exist."}
+        raise HTTPException(status_code=404, detail=f"Salle {venue_id} introuvable.")
     if deleted_venue.events:
         raise HTTPException(
             status_code=400,
-            detail=f"Venue '{deleted_venue.name}' cannot be deleted because it has events associated with it.",
+            detail=f"La salle « {deleted_venue.name} » est encore liée à des concerts.",
         )
     try:
         db.delete(deleted_venue)
         db.commit()
-        return {"message": f"Venue #{venue_id} '{deleted_venue.name}' deleted."}
+        return {"message": f"Salle « {deleted_venue.name} » supprimée."}
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail=f"Venue '{deleted_venue.name}' could not be deleted."
+            status_code=400, detail=f"La salle « {deleted_venue.name} » est encore utilisée."
         )

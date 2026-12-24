@@ -1,0 +1,19 @@
+.git
+.github
+.claude
+.playwright-mcp
+**/.venv
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.sqlite
+**/*.db
+
+# Data on the VPS or on a dev machine
+data
+backups
+dataset

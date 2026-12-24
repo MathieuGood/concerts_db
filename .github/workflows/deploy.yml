@@ -4,9 +4,45 @@ on:
     push:
         branches:
             - main
+    pull_request:
+
+permissions:
+    contents: read
 
 jobs:
+    test:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+
+            - uses: astral-sh/setup-uv@v7
+            - name: Backend tests
+              working-directory: backend
+              run: |
+                  uv sync --locked
+                  uv run pytest
+
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 22 # same as Dockerfile.frontend.prod
+                  cache: npm
+                  cache-dependency-path: frontend/package-lock.json
+            - name: Frontend type-check and build
+              working-directory: frontend
+              run: |
+                  npm ci
+                  npm run type-check
+                  npm run build-only
+
+            - name: Check nginx.conf
+              run: >
+                  docker run --rm --add-host backend:127.0.0.1
+                  -v "$PWD/frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+                  nginx:alpine nginx -t
+
     deploy:
+        needs: test
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         runs-on: ubuntu-latest
         steps:
             - name: Deploy via SSH

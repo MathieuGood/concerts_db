@@ -22,7 +22,7 @@ class EventCreate(EventBase):
 
 class EventResponse(EventBase):
     id: int
-    user_id: int
+    user_id: Optional[int] = None  # rows imported before events had an owner
     venue_id: int
     festival_id: Optional[int] = None
     venue: Optional[VenueResponse] = None
@@ -36,7 +36,7 @@ class EventResponse(EventBase):
 class EventListResponse(EventBase):
     """Lightweight event for list — omits artist.country."""
     id: int
-    user_id: int
+    user_id: Optional[int] = None  # rows imported before events had an owner
     venue_id: int
     festival_id: Optional[int] = None
     venue: Optional[VenueResponse] = None

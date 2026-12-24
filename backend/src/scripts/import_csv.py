@@ -1,181 +1,65 @@
 """
-Import concerts from a CSV file into the database.
+Import concerts from a CSV file into the database (accepted layouts: see csv_transfer.py).
 
 Usage (on VPS):
     docker exec concerts_db-backend-1 uv run python src/scripts/import_csv.py
     docker exec concerts_db-backend-1 uv run python src/scripts/import_csv.py --file /data/hellfest_2006.csv
+    docker exec concerts_db-backend-1 uv run python src/scripts/import_csv.py --user-email someone@example.com
 
 The default CSV is volume-mounted at /data/concerts_import.csv inside the container.
-Already-existing events (same date + venue) are skipped safely.
+Events belong to --user-email, or to the admin if there is only one.
+Events this user already has (same date + venue) are skipped safely.
 """
 import argparse
-import csv
 import sys
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from database.database import SessionLocal
-from models.event import Event
-from models.concert import Concert
-from models.venue import Venue
-from models.artist import Artist
-from models.attendee import Attendee
-from models.festival import Festival
-from models.user import User  # noqa: F401 — needed for SQLAlchemy FK resolution
 from sqlalchemy.orm import Session
-from crud import country as country_crud
-from crud import city as city_crud
+
+from crud.user import get_by_email
+from csv_transfer import decode, import_events
+from database.database import SessionLocal
+from models.user import User
 
 DEFAULT_CSV_PATH = Path("/data/concerts_import.csv")
 
 
-def find_or_create_venue(db: Session, name: str, city_id: int) -> Venue:
-    venue = db.query(Venue).filter(Venue.name.ilike(name.strip()), Venue.city_id == city_id).first()
-    if venue:
-        return venue
-    venue = Venue(name=name.strip(), city_id=city_id)
-    db.add(venue)
-    db.commit()
-    db.refresh(venue)
-    return venue
+def find_owner(db: Session, email: str | None) -> User:
+    if email:
+        user = get_by_email(db, email)
+        if not user:
+            sys.exit(f"ERROR: no user with email '{email}'")
+        return user
+    admins = db.query(User).filter(User.is_admin).all()
+    if len(admins) != 1:
+        sys.exit(f"ERROR: {len(admins)} admin accounts found, choose the owner with --user-email")
+    return admins[0]
 
 
-def find_or_create_festival(db: Session, name: str, year: int | None = None) -> Festival:
-    query = db.query(Festival).filter(Festival.name.ilike(name.strip()))
-    if year is not None:
-        query = query.filter(Festival.year == year)
-    else:
-        query = query.filter(Festival.year.is_(None))
-    festival = query.first()
-    if festival:
-        return festival
-    festival = Festival(name=name.strip(), year=year)
-    db.add(festival)
-    db.commit()
-    db.refresh(festival)
-    return festival
-
-
-def find_or_create_artist(db: Session, name: str) -> Artist:
-    artist = db.query(Artist).filter(Artist.name.ilike(name.strip())).first()
-    if artist:
-        return artist
-    artist = Artist(name=name.strip())
-    db.add(artist)
-    db.commit()
-    db.refresh(artist)
-    return artist
-
-
-def find_or_create_attendee(db: Session, full_name: str) -> Attendee:
-    parts = full_name.strip().split(" ", 1)
-    firstname = parts[0]
-    lastname = parts[1] if len(parts) > 1 else ""
-    attendee = db.query(Attendee).filter(
-        Attendee.firstname.ilike(firstname),
-        Attendee.lastname.ilike(lastname),
-    ).first()
-    if attendee:
-        return attendee
-    attendee = Attendee(firstname=firstname, lastname=lastname)
-    db.add(attendee)
-    db.commit()
-    db.refresh(attendee)
-    return attendee
-
-
-def import_csv(csv_path: Path = DEFAULT_CSV_PATH, user_id: int | None = None):
+def import_csv(csv_path: Path = DEFAULT_CSV_PATH, user_email: str | None = None) -> None:
     if not csv_path.exists():
-        print(f"ERROR: CSV not found at {csv_path}")
-        sys.exit(1)
+        sys.exit(f"ERROR: CSV not found at {csv_path}")
 
-    db = SessionLocal()
-    imported = 0
-    skipped = 0
-    errors = 0
+    with SessionLocal() as db:
+        owner = find_owner(db, user_email)
+        try:
+            report = import_events(db, decode(csv_path.read_bytes()), owner.id)
+        except ValueError as e:
+            sys.exit(f"ERROR: {csv_path}: {e}")
 
-    try:
-        with open(csv_path, newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                event_date  = row["event_date"].strip()
-                venue_name  = row["venue"].strip()
-                city_name   = row["city"].strip()
-                country_name = row["country"].strip()
-                artists_raw  = row["artists"].strip()
-                attendees_raw = row["attendees"].strip()
-                festival_name = row["festival"].strip()
-                festival_year_raw = row.get("festival_year", "").strip()
-                festival_year = int(festival_year_raw) if festival_year_raw else None
-                comments    = row["comments"].strip()
-                i_played_raw = row.get("i_played", "").strip().lower()
-                i_played_artists = set(i_played_raw.split(";")) if i_played_raw else set()
-
-                if not event_date or not venue_name:
-                    continue
-
-                try:
-                    country = country_crud.find_or_create(db, country_name)
-                    city    = city_crud.find_or_create(db, city_name, country.id)
-                    venue   = find_or_create_venue(db, venue_name, city.id)
-
-                    existing = db.query(Event).filter(
-                        Event.event_date == event_date,
-                        Event.venue_id == venue.id,
-                    ).first()
-                    if existing:
-                        print(f"SKIP  {event_date} @ {venue_name} ({city_name})")
-                        skipped += 1
-                        continue
-
-                    festival_id = None
-                    if festival_name:
-                        festival_id = find_or_create_festival(db, festival_name, festival_year).id
-
-                    event = Event(
-                        event_date=date.fromisoformat(event_date),
-                        comments=comments,
-                        venue_id=venue.id,
-                        festival_id=festival_id,
-                        user_id=user_id,
-                    )
-                    db.add(event)
-                    db.commit()
-                    db.refresh(event)
-
-                    for artist_name in artists_raw.split(";"):
-                        if artist_name.strip():
-                            artist = find_or_create_artist(db, artist_name.strip())
-                            played = artist_name.strip().lower() in i_played_artists
-                            db.add(Concert(event_id=event.id, artist_id=artist.id, i_played=played))
-
-                    if attendees_raw:
-                        for full_name in attendees_raw.split(";"):
-                            if full_name.strip():
-                                attendee = find_or_create_attendee(db, full_name.strip())
-                                if attendee not in event.attendees:
-                                    event.attendees.append(attendee)
-
-                    db.commit()
-                    print(f"OK    {event_date} @ {venue_name} ({city_name}) — {artists_raw}")
-                    imported += 1
-
-                except Exception as e:
-                    db.rollback()
-                    print(f"ERROR {event_date} @ {venue_name}: {e}")
-                    errors += 1
-
-    finally:
-        db.close()
-
+    labels = {"import": "OK   ", "skip": "SKIP ", "error": "ERROR"}
+    for row in report["rows"]:
+        detail = row.get("reason") or row["artists"]
+        print(f"{labels[row['status']]} {row['event_date']} @ {row['venue']} — {detail}")
     print(f"\n{'='*50}")
-    print(f"Imported: {imported} | Skipped: {skipped} | Errors: {errors}")
+    print(f"Imported: {report['imported']} | Skipped: {report['skipped']} | Errors: {report['errors']}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--file", type=Path, default=DEFAULT_CSV_PATH, help="Path to CSV file inside the container")
+    parser.add_argument("--user-email", help="Owner of the imported events (default: the only admin)")
     args = parser.parse_args()
-    import_csv(args.file)
+    import_csv(args.file, args.user_email)

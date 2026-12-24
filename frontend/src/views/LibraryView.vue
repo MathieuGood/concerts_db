@@ -1,32 +1,35 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { computed } from 'vue'
+import { useAuth } from '@/composables/useAuth'
 
-const router = useRouter()
+const { user } = useAuth()
 
 const sections = [
-  { label: 'Artists', icon: 'pi-star', route: '/artists', description: 'Stats & history for every artist you\'ve seen' },
-  { label: 'Venues', icon: 'pi-building', route: '/venues', description: 'Events per venue, first & last visits' },
-  { label: 'Cities', icon: 'pi-map-marker', route: '/cities', description: 'Cities explored through concerts' },
-  { label: 'Countries', icon: 'pi-globe', route: '/countries', description: 'Countries visited for live music' },
-  { label: 'People', icon: 'pi-users', route: '/attendees', description: 'Friends who attended concerts with you' },
-  { label: 'Festivals', icon: 'pi-ticket', route: '/festivals', description: 'Festival editions & artists seen' },
+  { label: 'Artistes', icon: 'pi-star', to: '/artists', description: 'Tous les artistes vus sur scène' },
+  { label: 'Salles', icon: 'pi-building', to: '/venues', description: 'Les lieux et leurs concerts' },
+  { label: 'Villes', icon: 'pi-map-marker', to: '/cities', description: 'Les villes visitées pour un concert' },
+  { label: 'Pays', icon: 'pi-globe', to: '/countries', description: 'Les pays visités pour un concert' },
+  { label: 'Festivals', icon: 'pi-ticket', to: '/festivals', description: 'Les festivals, édition par édition' },
+  { label: 'Personnes', icon: 'pi-users', to: '/attendees', description: 'Les amis qui vous accompagnaient', private: true },
 ]
+const visibleSections = computed(() => sections.filter((s) => !s.private || user.value))
 </script>
 
 <template>
-  <div>
-    <h2 class="text-xl font-bold mb-8 text-gray-900 dark:text-gray-100">Library</h2>
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-      <button
-        v-for="s in sections"
-        :key="s.route"
-        class="text-left p-5 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 hover:border-violet-400 dark:hover:border-violet-500 hover:shadow-md transition-all group cursor-pointer"
-        @click="router.push(s.route)"
-      >
-        <i :class="`pi ${s.icon} text-2xl text-violet-500 dark:text-violet-400 mb-3 block group-hover:scale-110 transition-transform`" />
-        <p class="font-semibold text-gray-900 dark:text-gray-100">{{ s.label }}</p>
-        <p class="text-sm text-gray-400 mt-1">{{ s.description }}</p>
-      </button>
-    </div>
+  <div class="space-y-4">
+    <h1 class="flex min-h-11 items-center text-2xl font-semibold tracking-tight">Bibliothèque</h1>
+    <ul class="divide-y divide-gray-100 overflow-hidden rounded-xl bg-white dark:divide-gray-800 dark:bg-gray-900">
+      <li v-for="s in visibleSections" :key="s.to">
+        <router-link :to="s.to"
+          class="flex min-h-16 items-center gap-4 px-4 py-2.5 transition-colors hover:bg-gray-50 active:bg-gray-50 dark:hover:bg-gray-800/50 dark:active:bg-gray-800/50">
+          <i class="pi text-primary" :class="s.icon" />
+          <span class="min-w-0 flex-1">
+            <span class="block font-medium">{{ s.label }}</span>
+            <span class="block truncate text-sm text-gray-500 dark:text-gray-400">{{ s.description }}</span>
+          </span>
+          <i class="pi pi-chevron-right !text-xs text-gray-400" />
+        </router-link>
+      </li>
+    </ul>
   </div>
 </template>

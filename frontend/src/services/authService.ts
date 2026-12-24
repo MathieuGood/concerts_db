@@ -1,12 +1,7 @@
-const BASE_URL = '/api'
+import { api, clearCache } from './api'
+import { getStoredUser, getToken, removeSession, storeSession, type User } from './session'
 
-export interface User {
-  id: number
-  email: string
-  name: string | null
-  is_admin: boolean
-  created_at: string
-}
+export { getStoredUser, type User }
 
 export interface LoginResponse {
   access_token: string
@@ -14,50 +9,28 @@ export interface LoginResponse {
   user: User
 }
 
-export async function login(email: string, password: string): Promise<LoginResponse> {
-  const response = await fetch(`${BASE_URL}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  })
-  const json = await response.json()
-  if (!response.ok || !json.success) {
-    throw new Error(json.message ?? 'Login failed')
-  }
-  return json.data as LoginResponse
+export function login(email: string, password: string): Promise<LoginResponse> {
+  return api.post<LoginResponse>('/auth/login', { email, password })
 }
 
 export function saveSession(data: LoginResponse) {
-  localStorage.setItem('access_token', data.access_token)
-  localStorage.setItem('user', JSON.stringify(data.user))
+  storeSession(data.access_token, data.user)
+  clearCache()
 }
 
 export function clearSession() {
-  localStorage.removeItem('access_token')
-  localStorage.removeItem('user')
-}
-
-export function getStoredUser(): User | null {
-  const raw = localStorage.getItem('user')
-  return raw ? (JSON.parse(raw) as User) : null
+  removeSession()
+  clearCache()
 }
 
 export function isLoggedIn(): boolean {
-  return !!localStorage.getItem('access_token')
+  return !!getToken() && !!getStoredUser()
+}
+
+export function getMe(): Promise<User> {
+  return api.get<User>('/auth/me')
 }
 
 export async function changePassword(current_password: string, new_password: string): Promise<void> {
-  const token = localStorage.getItem('access_token')
-  const response = await fetch(`${BASE_URL}/auth/change-password`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({ current_password, new_password }),
-  })
-  const json = await response.json()
-  if (!response.ok || !json.success) {
-    throw new Error(json.message ?? 'Failed to change password')
-  }
+  await api.put('/auth/change-password', { current_password, new_password })
 }

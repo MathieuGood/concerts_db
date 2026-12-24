@@ -1,8 +1,18 @@
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
+from crud import country as country_crud
+from crud.names import reject_duplicate, renamed
 from models.artist import Artist
 from schemas.artist import ArtistCreate
+
+
+def _validate(db: Session, artist: ArtistCreate, current: Artist | None = None) -> None:
+    if artist.country_id is not None:
+        country_crud.get(db, artist.country_id)
+    reject_duplicate(
+        db, (Artist.name,), (artist.name,), f"L'artiste « {artist.name} » existe déjà.", current
+    )
 
 
 def get(db: Session, artist_id: int) -> Artist:
@@ -14,7 +24,7 @@ def get(db: Session, artist_id: int) -> Artist:
     )
     if not artist:
         raise HTTPException(
-            status_code=404, detail=f"Artist with ID {artist_id} not found."
+            status_code=404, detail=f"Artiste {artist_id} introuvable."
         )
     return artist
 
@@ -24,6 +34,7 @@ def get_all(db: Session) -> list[Artist]:
 
 
 def create(db: Session, artist: ArtistCreate) -> Artist:
+    _validate(db, artist)
     try:
         new_artist = Artist(name=artist.name, country_id=artist.country_id)
         db.add(new_artist)
@@ -32,40 +43,37 @@ def create(db: Session, artist: ArtistCreate) -> Artist:
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail=f"Artist '{artist.name}' already exists."
+            status_code=400, detail=f"L'artiste « {artist.name} » existe déjà."
         )
 
 
 def update(db: Session, artist_id: int, artist: ArtistCreate) -> Artist:
+    updated_artist = get(db, artist_id)
+    _validate(db, artist, updated_artist)
     try:
-        updated_artist = db.query(Artist).filter(Artist.id == artist_id).first()
-        if updated_artist is None:
-            raise HTTPException(
-                status_code=404, detail=f"Artist with ID {artist_id} not found."
-            )
-        updated_artist.name = artist.name
+        updated_artist.name = renamed(updated_artist.name, artist.name)
         updated_artist.country_id = artist.country_id
         db.commit()
         return get(db, artist_id)
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail=f"Artist '{artist.name}' already exists."
+            status_code=400, detail=f"L'artiste « {artist.name} » existe déjà."
         )
 
 
 def delete(db: Session, artist_id: int) -> dict:
     deleted_artist = db.query(Artist).filter(Artist.id == artist_id).first()
     if not deleted_artist:
-        return {"message": f"Artist #{artist_id} does not exist."}
+        raise HTTPException(status_code=404, detail=f"Artiste {artist_id} introuvable.")
     artist_name = deleted_artist.name
     try:
         db.delete(deleted_artist)
         db.commit()
-        return {"message": f"Artist #{artist_id} '{artist_name}' deleted."}
+        return {"message": f"Artiste « {artist_name} » supprimé."}
     except IntegrityError:
         db.rollback()
         raise HTTPException(
             status_code=400,
-            detail=f"Cannot delete artist '{artist_name}', they are still associated with events.",
+            detail=f"L'artiste « {artist_name} » est encore lié à des concerts.",
         )
