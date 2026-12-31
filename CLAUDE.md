@@ -73,7 +73,8 @@ backend/
 │   ├── main.py              # FastAPI + lifespan + routers + CORS (root_path="/api"), error envelopes
 │   ├── config.py            # DATABASE_URI, SECRET_KEY, SQL_ECHO
 │   ├── csv_transfer.py      # CSV export/import, shared by the routes, the scripts and the dev seed
-│   ├── event_api.py         # name-based operations behind /v1 (API keys)
+│   ├── event_api.py         # name-based event operations behind /v1 (API keys)
+│   ├── name_api.py          # search, correct and delete names behind /v1/names
 │   ├── dev_seed.py          # DEV=true only
 │   ├── database/database.py # engine (NullPool, foreign keys enforced), SessionLocal, get_db
 │   ├── auth/                # jwt.py, password.py (bcrypt), dependencies.py (get_current_user, get_optional_user, require_admin)
@@ -194,16 +195,18 @@ Tables are created by `create_all` at startup: there are no migrations, so a cha
 
 ## API v1: driving the app from Claude
 
-Name-based operations under `https://concerts.mathieubon.com/api/v1` (`event_api.py`, `routes/v1.py`). **Use this, not the browser or the id-based routes, to read or change concerts.**
+Name-based operations under `https://concerts.mathieubon.com/api/v1` (`event_api.py`, `name_api.py`, `routes/v1.py`). **Use this, not the browser or the id-based routes, to read or change concerts.**
 
-- **Key:** created and revoked by the user in Profil → Clés API, shown once, stored hashed. Read it from `CONCERTS_API_KEY`; never print it or ask for it in the chat. Scopes: `read` < `write` < `delete`. A key only opens `/v1`, only on its owner's events, even for an admin.
+- **Key:** created and revoked by the user in Profil → Clés API, shown once, stored hashed. It is stored in `~/.config/concerts/api_key` (or `CONCERTS_API_KEY`); never print it or ask for it in the chat. Scopes: `read` < `write` < `delete`. A key only opens `/v1`, only on its owner's events and people, even for an admin; artists, places and festivals are shared.
 - **`GET /v1/events`**: `date`, `date_from`, `date_to`, `artist`, `venue`, `city`, `missing_setlist=true`, `limit` (20, max 500), `offset`. Returns `total` + `events`.
 - **`POST /v1/events`**: creates the event of that date and venue, or completes it. Never removes anything; sending it twice changes nothing. Returns `status` (`created` / `updated` / `unchanged`), `changes`, `warnings`, `event`.
+- **`PATCH /v1/events/{id}`**: corrects an event. The values given replace the stored ones (`date`, `venue` + `city`, `name`, `comment`, `festival`), `null` empties `name` or `festival`; `artists` and `attendees` add or correct, `remove_attendees` takes people off. Same `dry_run`, 409 and answer as the POST. 400 if that date and venue are taken.
 - **`DELETE /v1/events/{id}`** and **`/v1/events/{id}/concerts/{concert_id}`** (one artist): `delete` scope.
-- **`GET /auth/keys/log`** (user session, not a key): journal of the changes made with keys.
+- **`GET /v1/names/{kind}?q=`** (`artists`, `venues`, `cities`, `countries`, `festivals`, `attendees`): `id`, `name`, `detail`, `used`. **`PATCH /v1/names/{kind}/{id}`** `{name, year}` corrects a name everywhere; **`DELETE`** (`delete` scope) only if `used` is 0.
+- **`GET /auth/keys/log`** (user session, not a key): journal of the changes made with keys, replaced values included.
 
 ```bash
-curl -sS https://concerts.mathieubon.com/api/v1/events -H "Authorization: Bearer $CONCERTS_API_KEY" \
+curl -sS https://concerts.mathieubon.com/api/v1/events -H "Authorization: Bearer $(cat ~/.config/concerts/api_key)" \
   -H "Content-Type: application/json" -d '{
     "date": "2006-05-18", "venue": "La Laiterie", "dry_run": true,
     "artists": [{"name": "Justice", "comment": "DJ set", "setlist": ["Song 1", "Song 2"], "i_played": false}]

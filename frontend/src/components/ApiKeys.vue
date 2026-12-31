@@ -13,8 +13,8 @@ const notify = useNotify()
 
 const scopes: { value: ApiKeyScope; label: string }[] = [
   { value: 'read', label: 'Lecture' },
-  { value: 'write', label: 'Lecture et ajout' },
-  { value: 'delete', label: 'Lecture, ajout et suppression' },
+  { value: 'write', label: 'Lecture, ajout et correction' },
+  { value: 'delete', label: 'Lecture, ajout, correction et suppression' },
 ]
 const scopeLabel = (scope: ApiKeyScope) => scopes.find((s) => s.value === scope)?.label
 
