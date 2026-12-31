@@ -89,6 +89,10 @@ export function isFilled(value: Suggestion<unknown>) {
   return typeof value === 'string' ? value.trim() !== '' : value !== null
 }
 
+export function nameTyped(value: Suggestion<{ name: string }>) {
+  return (typeof value === 'string' ? value : value?.name ?? '').trim()
+}
+
 export async function resolveCountry(input: Suggestion<Country>): Promise<Country | null> {
   if (typeof input !== 'string') return input
   return input.trim() ? countryService.findOrCreate(input.trim()) : null

@@ -113,6 +113,7 @@ frontend/
 | `/` | EventList | **public read** |
 | `/event/:id` | EventList + EventForm dialog | **public read**; `?edit=true` if owner or admin |
 | `/event/new` | EventList + EventForm dialog | auth |
+| `/map` | MapView (`?vue=chaleur`, `?annee=2019`, `?salle=ID`) | **public read** |
 | `/library`, `/artists`, `/venues`, `/cities`, `/countries`, `/festivals`, `/stats` | *ListView | **public read** |
 | `/attendees` | AttendeesView | auth (user-scoped) |
 | `/profile` | ProfileView (password, API keys, theme, sign out) | auth |
@@ -172,9 +173,9 @@ User ── Event ── Festival (optional, shared)
 |---|---|---|
 | `users` | id, email, hashed_password, name, is_admin, created_at | email unique |
 | `countries` | id, name | unique; shared |
-| `cities` | id, name, country_id | unique (name, country_id); shared |
+| `cities` | id, name, country_id, latitude, longitude | unique (name, country_id); shared |
 | `artists` | id, name, country_id | name unique; country nullable; shared |
-| `venues` | id, name, city_id | unique (name, city_id); shared |
+| `venues` | id, name, city_id, address, latitude, longitude | unique (name, city_id); shared. Without a position, the map uses that of the city |
 | `festivals` | id, name, year | unique (name, year); shared. A database created earlier may still have unique (name): no migration exists |
 | `events` | id, name, event_date, comments, venue_id, festival_id, user_id | unique (event_date, venue_id, user_id) |
 | `event_attendees` | event_id, attendee_id | M2M |
@@ -184,7 +185,7 @@ User ── Event ── Festival (optional, shared)
 | `api_keys` | id, name, key_hash, scope, user_id, created_at, last_used_at | SHA-256 of the key; deleted when revoked |
 | `api_log` | id, key_name, user_id, event_id, changes, created_at | changes made through /v1 |
 
-Tables are created by `create_all` at startup: there are no migrations, so a changed constraint does not reach an existing DB. Old databases may still contain `photos` / `videos` tables without a model: a row left there blocks deleting its concert, so check that they are empty and drop them.
+At startup `create_all` creates the missing tables and `add_missing_columns` the missing columns (nullable ones only). There are no other migrations: a changed constraint does not reach an existing DB. Old databases may still contain `photos` / `videos` tables without a model: a row left there blocks deleting its concert, so check that they are empty and drop them.
 
 ## API
 
@@ -209,7 +210,7 @@ Name-based operations under `https://concerts.mathieubon.com/api/v1` (`event_api
 - **`PATCH /v1/events/{id}`**: corrects an event. The values given replace the stored ones (`date`, `venue` + `city`, `name`, `comment`, `festival`), `null` empties `name` or `festival`; `artists` and `attendees` add or correct, `remove_attendees` takes people off. Same `dry_run`, 409 and answer as the POST. 400 if that date and venue are taken.
 - **`DELETE /v1/events/{id}`** and **`/v1/events/{id}/concerts/{concert_id}`** (one artist): `delete` scope.
 - **Files:** `python3 tools/media.py add EVENT_ID FILE… --kind poster [--caption …] [--private]` (any type, 4 GB at most, the same file twice changes nothing). Behind it: `POST /v1/events/{id}/media` (`filename`, `size`, `kind`, `caption`, `is_private`) → `PUT /v1/media/{id}/content?offset=` in chunks **below 1 MB** (limit of the host's nginx) → `POST /v1/media/{id}/complete`. `PATCH` / `DELETE /v1/media/{id}`. Events list their `media`.
-- **`GET /v1/names/{kind}?q=`** (`artists`, `venues`, `cities`, `countries`, `festivals`, `attendees`): `id`, `name`, `detail`, `used`. **`PATCH /v1/names/{kind}/{id}`** `{name, year}` corrects a name everywhere; **`DELETE`** (`delete` scope) only if `used` is 0.
+- **`GET /v1/names/{kind}?q=`** (`artists`, `venues`, `cities`, `countries`, `festivals`, `attendees`): `id`, `name`, `detail`, `used`. **`PATCH /v1/names/{kind}/{id}`** `{name, year}` corrects a name everywhere; `address`, `latitude` + `longitude` place a venue (the last two also a city), null empties them; **`DELETE`** (`delete` scope) only if `used` is 0.
 - **`GET /auth/keys/log`** (user session, not a key): journal of the changes made with keys, replaced values included.
 
 ```bash
@@ -234,6 +235,7 @@ Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`,
 - **Inline creation:** `ArtistSelectOrCreate` / `VenueSelectOrCreate` / `FestivalSelectOrCreate` wrap `EntityPicker`; people use `AttendeeMultiSelect`.
 - **Entity pages:** each view passes a config (data, columns, form) to `LibraryPage`: one responsive list with sortable headers, expandable rows, add/edit form (`useRowEditing`, one draft at a time).
 - **Files:** the original is kept byte for byte in `originals/` and never modified; what the app shows is made from it in `display/`: WebP (2000 px + a 480 px thumbnail), MP4 H.264 or M4A. The type is detected from the content. Images and PDF are converted at once, videos and sounds one at a time in a background thread (`status: processing`, resumed after a restart). Names never change, hence the one-year cache. The same routes serve the app and `/v1` (`routes/media.py`). Only `GET /event/{id}` returns `media`, not the list.
+- **Map:** MapLibre with the free OpenFreeMap tiles (no key), loaded only by `/map` and the place form (`utils/map.ts`). Bubbles are native clusters of one point per venue. `PlaceField` finds an address through `GET /geocode` (session), which asks Nominatim from the server: one request per second, never at each key press.
 - **Feedback:** `useNotify` for toasts, `useAsk` for confirmations. A failed save keeps the form open. In the event form, missing fields are shown inline (`FieldError`), and an open inline creation form blocks saving (`useNestedForms`).
 - **Touch sizes:** the Tailwind variant `touch:` (narrow screen or coarse pointer) gives controls their 44px, see `styles.css`.
 - **Stats:** the year and the filter live in the URL (`?annee=2019&scene=oui`).
@@ -258,9 +260,9 @@ event_date,event_name,venue,city,country,festival,artists,concert_comments,setli
 
 ## Known gaps
 
-- World map / city heatmap: planned (add lat/lng, geocode Nominatim, Leaflet).
+- The CSV has neither addresses nor positions: a database rebuilt from it (dev seed included) loses them.
 - Backups stay on the VPS: no email/NAS delivery, no rotation. `/data/media` is not in them: run `python3 tools/media.py pull DIRECTORY` to copy the missing originals to this computer (checked by SHA-256).
-- No database migrations.
+- No database migrations beyond new nullable columns.
 
 ---
 

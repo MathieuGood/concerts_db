@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import LinkedText from './LinkedText.vue'
 import MediaGallery from './MediaGallery.vue'
 import { festivalName, formatDate, personName } from '@/utils/format'
+import { hasPosition } from '@/models/Position'
 import type { Event } from '@/models/Event'
 import type { Media } from '@/models/Media'
 
@@ -41,6 +42,11 @@ const detailedConcerts = computed(() => props.event.concerts.filter((c) => c.i_p
         <template v-else>{{ artists.join(', ') || event.name || 'Sans artiste' }}</template>
       </h1>
       <p class="mt-3 text-lg text-gray-600 dark:text-gray-300">{{ place }}</p>
+      <p v-if="event.venue && hasPosition(event.venue)" class="mt-1 text-sm">
+        <RouterLink :to="{ path: '/map', query: { salle: event.venue_id } }" class="inline-flex items-center gap-1.5 text-primary hover:underline touch:min-h-11">
+          <i class="pi pi-map-marker text-xs!" aria-hidden="true" />{{ event.venue.address ?? 'Voir sur la carte' }}
+        </RouterLink>
+      </p>
       <p v-if="context" class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ context }}</p>
     </header>
 

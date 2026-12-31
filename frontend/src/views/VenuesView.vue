@@ -3,9 +3,10 @@ import { computed, shallowRef } from 'vue'
 import InputText from 'primevue/inputtext'
 import FormField from '@/components/library/FormField.vue'
 import LibraryPage, { type LibraryConfig } from '@/components/library/LibraryPage.vue'
+import PlaceField from '@/components/PlaceField.vue'
 import SuggestInput from '@/components/library/SuggestInput.vue'
 import {
-  formatPeriod, groupEvents, isFilled, joinParts, resolveCity, resolveCountry, statsOf, upsert, type StatsById, type Suggestion,
+  formatPeriod, groupEvents, isFilled, joinParts, nameTyped, resolveCity, resolveCountry, statsOf, upsert, type StatsById, type Suggestion,
 } from '@/components/library/helpers'
 import { cityService } from '@/services/cityService'
 import { countryService } from '@/services/countryService'
@@ -13,6 +14,7 @@ import { eventService } from '@/services/eventService'
 import { venueService } from '@/services/venueService'
 import type { City } from '@/models/City'
 import type { Country } from '@/models/Country'
+import { NO_PLACE, placeOf, type Place } from '@/models/Position'
 import type { Venue } from '@/models/Venue'
 import { normalize } from '@/utils/search'
 import { artistNames, plural } from '@/utils/format'
@@ -25,13 +27,13 @@ const stats = shallowRef<StatsById>(new Map())
 const rows = computed(() => venues.value.map((venue) => {
   const s = statsOf(stats.value, venue.id)
   return {
-    id: venue.id, name: venue.name, city: venue.city ?? null,
+    id: venue.id, name: venue.name, city: venue.city ?? null, place: placeOf(venue),
     cityName: venue.city?.name ?? '', countryName: venue.city?.country?.name ?? '',
     concerts: s.count, first: s.first, last: s.last, stats: s,
   }
 }))
 type Row = (typeof rows.value)[number]
-interface Draft { name: string; country: Suggestion<Country>; city: Suggestion<City> }
+interface Draft { name: string; country: Suggestion<Country>; city: Suggestion<City>; place: Place }
 
 function nameOf(value: Suggestion<Country>) {
   return normalize((typeof value === 'string' ? value : value?.name ?? '').trim())
@@ -73,7 +75,7 @@ const config: LibraryConfig<Row, Draft> = {
   figure: (row) => plural(row.concerts, 'concert'),
   items: (row) => [row],
   panel: (row) => ({
-    summary: joinParts(plural(row.stats.artists.size, 'artiste'), formatPeriod(row.first, row.last)),
+    summary: joinParts(row.place.address, plural(row.stats.artists.size, 'artiste'), formatPeriod(row.first, row.last)),
     events: row.stats.events,
   }),
   eventTitle: artistNames,
@@ -87,8 +89,8 @@ const config: LibraryConfig<Row, Draft> = {
     countries.value = allCountries
     stats.value = groupEvents(events, (event) => [event.venue_id])
   },
-  emptyDraft: () => ({ name: '', country: null, city: null }),
-  toDraft: (row) => ({ name: row.name, country: row.city?.country ?? null, city: row.city }),
+  emptyDraft: () => ({ name: '', country: null, city: null, place: { ...NO_PLACE } }),
+  toDraft: (row) => ({ name: row.name, country: row.city?.country ?? null, city: row.city, place: { ...row.place } }),
   isValid: ({ name, country, city }) =>
     name.trim() !== '' && isFilled(country) && isFilled(city)
     && (typeof city === 'string' || isInCountry(city!, country)),
@@ -99,7 +101,7 @@ const config: LibraryConfig<Row, Draft> = {
     const city = await resolveCity(draft.city, country)
     cities.value = upsert(cities.value, city)
     const name = draft.name.trim()
-    const saved = id === null ? await venueService.create(name, city.id) : await venueService.update(id, name, city.id)
+    const saved = id === null ? await venueService.create(name, city.id, draft.place) : await venueService.update(id, name, city.id, draft.place)
     venues.value = upsert(venues.value, saved)
   },
   async remove(row) {
@@ -122,6 +124,7 @@ const config: LibraryConfig<Row, Draft> = {
       <FormField label="Ville">
         <SuggestInput v-model="draft.city" :options="citiesOf(draft.country)" @commit="onCityChosen(draft)" />
       </FormField>
+      <PlaceField v-model="draft.place" class="sm:col-span-2" :parts="[draft.name, nameTyped(draft.city), nameTyped(draft.country)]" />
     </template>
   </LibraryPage>
 </template>

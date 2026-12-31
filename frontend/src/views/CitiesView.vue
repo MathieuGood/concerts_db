@@ -3,15 +3,17 @@ import { computed, shallowRef } from 'vue'
 import InputText from 'primevue/inputtext'
 import FormField from '@/components/library/FormField.vue'
 import LibraryPage, { type LibraryConfig } from '@/components/library/LibraryPage.vue'
+import PlaceField from '@/components/PlaceField.vue'
 import SuggestInput from '@/components/library/SuggestInput.vue'
 import {
-  formatPeriod, groupEvents, isFilled, joinParts, resolveCountry, statsOf, upsert, type StatsById, type Suggestion,
+  formatPeriod, groupEvents, isFilled, joinParts, nameTyped, resolveCountry, statsOf, upsert, type StatsById, type Suggestion,
 } from '@/components/library/helpers'
 import { cityService } from '@/services/cityService'
 import { countryService } from '@/services/countryService'
 import { eventService } from '@/services/eventService'
 import type { City } from '@/models/City'
 import type { Country } from '@/models/Country'
+import { NO_PLACE, placeOf, type Place } from '@/models/Position'
 import { artistNames, plural } from '@/utils/format'
 
 const cities = shallowRef<City[]>([])
@@ -21,12 +23,12 @@ const stats = shallowRef<StatsById>(new Map())
 const rows = computed(() => cities.value.map((city) => {
   const s = statsOf(stats.value, city.id)
   return {
-    id: city.id, name: city.name, country: city.country, countryName: city.country?.name ?? '',
+    id: city.id, name: city.name, place: placeOf(city), country: city.country, countryName: city.country?.name ?? '',
     concerts: s.count, first: s.first, last: s.last, stats: s,
   }
 }))
 type Row = (typeof rows.value)[number]
-interface Draft { name: string; country: Suggestion<Country> }
+interface Draft { name: string; country: Suggestion<Country>; place: Place }
 
 const config: LibraryConfig<Row, Draft> = {
   title: 'Villes',
@@ -61,15 +63,18 @@ const config: LibraryConfig<Row, Draft> = {
     countries.value = allCountries
     stats.value = groupEvents(events, (event) => [event.venue?.city_id])
   },
-  emptyDraft: () => ({ name: '', country: null }),
-  toDraft: (row) => ({ name: row.name, country: row.country }),
+  emptyDraft: () => ({ name: '', country: null, place: { ...NO_PLACE } }),
+  toDraft: (row) => ({ name: row.name, country: row.country, place: { ...row.place } }),
   isValid: (draft) => draft.name.trim() !== '' && isFilled(draft.country),
   async save(draft, id) {
     const country = await resolveCountry(draft.country)
     if (!country) return
     countries.value = upsert(countries.value, country)
     const name = draft.name.trim()
-    const saved = id === null ? await cityService.create(name, country.id) : await cityService.update(id, name, country.id)
+    const { latitude, longitude } = draft.place
+    const saved = id === null
+      ? await cityService.create(name, country.id, { latitude, longitude })
+      : await cityService.update(id, name, country.id, { latitude, longitude })
     cities.value = upsert(cities.value, saved)
   },
   async remove(row) {
@@ -85,6 +90,7 @@ const config: LibraryConfig<Row, Draft> = {
     <template #form="{ draft }">
       <FormField label="Nom"><InputText v-model="draft.name" class="w-full" /></FormField>
       <FormField label="Pays"><SuggestInput v-model="draft.country" :options="countries" /></FormField>
+      <PlaceField v-model="draft.place" class="sm:col-span-2" city :parts="[draft.name, nameTyped(draft.country)]" />
     </template>
   </LibraryPage>
 </template>

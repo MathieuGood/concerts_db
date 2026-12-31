@@ -4,20 +4,22 @@ import InputText from 'primevue/inputtext'
 import EntityPicker from './EntityPicker.vue'
 import FormField from '@/components/library/FormField.vue'
 import SuggestInput from '@/components/library/SuggestInput.vue'
-import { isFilled, resolveCity, resolveCountry, type Suggestion } from '@/components/library/helpers'
+import PlaceField from './PlaceField.vue'
+import { isFilled, nameTyped, resolveCity, resolveCountry, type Suggestion } from '@/components/library/helpers'
 import { cityService } from '@/services/cityService'
 import { countryService } from '@/services/countryService'
 import { venueService } from '@/services/venueService'
 import { normalize } from '@/utils/search'
 import type { City } from '@/models/City'
 import type { Country } from '@/models/Country'
+import { NO_PLACE, placeOf, type Place } from '@/models/Position'
 import type { Venue } from '@/models/Venue'
 
 defineProps<{ venues: Venue[]; invalid?: boolean }>()
 const model = defineModel<number | null>({ required: true })
 defineEmits<{ saved: [venue: Venue] }>()
 
-interface Draft { name: string; country: Suggestion<Country>; city: Suggestion<City> }
+interface Draft { name: string; country: Suggestion<Country>; city: Suggestion<City>; place: Place }
 
 const countries = shallowRef<Country[]>([])
 const cities = shallowRef<City[]>([])
@@ -59,7 +61,7 @@ async function save(draft: Draft, id: number | null) {
   if (!country || !draft.city) throw new Error('Indiquez le pays et la ville.')
   const city = await resolveCity(draft.city, country)
   const name = draft.name.trim()
-  return id === null ? venueService.create(name, city.id) : venueService.update(id, name, city.id)
+  return id === null ? venueService.create(name, city.id, draft.place) : venueService.update(id, name, city.id, draft.place)
 }
 </script>
 
@@ -74,8 +76,8 @@ async function save(draft: Draft, id: number | null) {
     edit-label="Modifier la salle"
     :invalid="invalid"
     :prepare="loadPlaces"
-    :empty-draft="(name: string): Draft => ({ name, country: null, city: null })"
-    :to-draft="(v: Venue): Draft => ({ name: v.name, country: v.city?.country ?? null, city: v.city ?? null })"
+    :empty-draft="(name: string): Draft => ({ name, country: null, city: null, place: { ...NO_PLACE } })"
+    :to-draft="(v: Venue): Draft => ({ name: v.name, country: v.city?.country ?? null, city: v.city ?? null, place: placeOf(v) })"
     :is-valid="isValid"
     :save="save"
     @saved="$emit('saved', $event)"
@@ -90,6 +92,7 @@ async function save(draft: Draft, id: number | null) {
       <FormField label="Ville">
         <SuggestInput v-model="draft.city" :options="citiesOf(draft.country)" @commit="onCityChosen(draft)" />
       </FormField>
+      <PlaceField v-model="draft.place" class="sm:col-span-2" :parts="[draft.name, nameTyped(draft.city), nameTyped(draft.country)]" />
     </template>
   </EntityPicker>
 </template>

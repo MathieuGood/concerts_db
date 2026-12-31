@@ -57,6 +57,16 @@ const userMenuItems = computed<MenuItem[]>(() => [
 
       <div class="flex items-center gap-2">
         <template v-if="user">
+          <!-- On phones, the profile page holds what the menu offers -->
+          <Button
+            class="sm:hidden!"
+            icon="pi pi-user"
+            rounded
+            text
+            severity="secondary"
+            aria-label="Profil"
+            @click="router.push('/profile')"
+          />
           <Button
             class="max-sm:hidden!"
             icon="pi pi-plus"
@@ -94,7 +104,6 @@ const userMenuItems = computed<MenuItem[]>(() => [
             @click="toggleTheme"
           />
           <Button
-            class="max-sm:hidden!"
             label="Connexion"
             size="small"
             outlined

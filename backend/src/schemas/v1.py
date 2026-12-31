@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.media import MediaResponse
 from schemas.name import Name
+from schemas.position import Position
 
 
 class _Input(BaseModel):
@@ -80,14 +81,15 @@ class EventPatch(_Input):
         return self
 
 
-class NamePatch(_Input):
+class NamePatch(_Input, Position):
     name: Optional[Name] = None
     year: Optional[int] = Field(None, ge=1, le=9999, description="Festivals only")
+    address: Optional[str] = Field(None, description="Venues only; latitude and longitude: venues and cities")
 
     @model_validator(mode="after")
     def _something(self):
-        if self.name is None and self.year is None:
-            raise ValueError("indiquer name ou year")
+        if self.name is None and self.year is None and not self.model_fields_set & {"address", "latitude"}:
+            raise ValueError("indiquer name, year, address ou latitude et longitude")
         return self
 
 
@@ -95,6 +97,9 @@ class NameOutput(BaseModel):
     id: int
     name: str
     detail: str = Field(description="City of a venue, country of a city or artist, year of a festival")
+    address: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     used: int = Field(description="Number of events (venues for a city, cities for a country)")
 
 

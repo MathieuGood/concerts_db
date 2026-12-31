@@ -3,6 +3,7 @@ from crud.names import reject_duplicate, renamed
 from models.venue import Venue
 from models.city import City
 from fastapi import HTTPException
+from schemas.position import apply
 from schemas.venue import VenueCreate
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
@@ -35,10 +36,16 @@ def _validate(db: Session, venue: VenueCreate, current: Venue | None = None) -> 
     )
 
 
+def _apply_place(row: Venue, venue: VenueCreate) -> None:
+    apply(row, venue, "address", "latitude", "longitude")
+    row.address = (row.address or "").strip() or None
+
+
 def create(db: Session, venue: VenueCreate) -> Venue:
     _validate(db, venue)
     try:
         new_venue = Venue(name=venue.name, city_id=venue.city_id)
+        _apply_place(new_venue, venue)
         db.add(new_venue)
         db.commit()
         return get(db, new_venue.id)
@@ -55,6 +62,7 @@ def update(db: Session, venue_id: int, venue: VenueCreate) -> Venue:
     try:
         updated_venue.name = renamed(updated_venue.name, venue.name)
         updated_venue.city_id = venue.city_id
+        _apply_place(updated_venue, venue)
         db.commit()
         return get(db, venue_id)
     except IntegrityError:
