@@ -11,10 +11,12 @@ from datetime import date
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
+import media_files
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
+from crud import media as media_crud
 from crud.event import _list_query
 from crud.names import name_key
 from models.api_key import ApiKey, ApiLog
@@ -91,6 +93,7 @@ def to_output(event: Event) -> EventOutput:
             for c in event.concerts
         ],
         attendees=[_full_name(a) for a in event.attendees],
+        media=media_crud.visible(event, full=True),
     )
 
 
@@ -105,7 +108,7 @@ def search(
     city: Optional[str] = None,
     missing_setlist: bool = False,
 ) -> list[Event]:
-    q = _list_query(db).filter(Event.user_id == user_id)
+    q = _list_query(db).options(selectinload(Event.media_items)).filter(Event.user_id == user_id)
     if date_from:
         q = q.filter(Event.event_date >= date_from)
     if date_to:
@@ -448,8 +451,10 @@ def delete_event(db: Session, event_id: int, key: ApiKey) -> EventOutput:
     event = get_own(db, event_id, key.user_id)
     output = to_output(event)
     db.add(ApiLog(key_name=key.name, user_id=key.user_id, event_id=event_id, changes=f"concert supprimé : {output.model_dump_json()}"))
+    files = media_crud.tokens(event)
     db.delete(event)
     db.commit()
+    media_files.remove(files)
     return output
 
 

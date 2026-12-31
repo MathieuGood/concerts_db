@@ -24,6 +24,10 @@ class Event(Base):
     concerts: Mapped[List["Concert"]] = relationship(
         "Concert", back_populates="event", cascade="all, delete-orphan", order_by="Concert.id"
     )
+    # Not named `media`: responses must go through crud.media.visible(), which hides what is private.
+    media_items: Mapped[List["Media"]] = relationship(
+        "Media", back_populates="event", cascade="all, delete-orphan", order_by="Media.id"
+    )
     attendees: Mapped[List["Attendee"]] = relationship(
         "Attendee", secondary="event_attendees", back_populates="events"
     )
@@ -33,3 +37,4 @@ from models.venue import Venue
 from models.festival import Festival
 from models.attendee import Attendee
 from models.concert import Concert
+from models.media import Media

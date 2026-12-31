@@ -5,6 +5,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
+from crud.media import resume_processing
 from database.database import engine
 from dev_seed import seed_if_requested
 from models.base import Base
@@ -16,6 +17,7 @@ from routes.artist import router as artist_router
 from routes.festival import router as festival_router
 from routes.attendee import router as attendee_router
 from routes.event import router as event_router
+from routes.media import router as media_router
 from routes.venue import router as venue_router
 from routes.auth import router as auth_router
 from routes.admin import router as admin_router
@@ -28,6 +30,7 @@ from routes.transfer import router as transfer_router
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
     seed_if_requested()
+    resume_processing()
     yield
     print("Application shutdown")
 
@@ -56,6 +59,7 @@ ERROR_TEXTS = {
     "date_parsing": "date invalide (AAAA-MM-JJ attendu)",
     "int_parsing": "nombre entier attendu",
     "json_invalid": "JSON invalide",
+    "literal_error": "valeur inconnue",
 }
 
 
@@ -81,7 +85,17 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+class GZipExceptFiles(GZipMiddleware):
+    """Files are already compressed, and compressing part of a video would break playback."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"].removeprefix("/api").startswith("/files/"):
+            await self.app(scope, receive, send)
+        else:
+            await super().__call__(scope, receive, send)
+
+
+app.add_middleware(GZipExceptFiles, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "https://concerts.mathieubon.com"],
@@ -101,4 +115,5 @@ app.include_router(artist_router)
 app.include_router(festival_router)
 app.include_router(attendee_router)
 app.include_router(event_router)
+app.include_router(media_router)
 app.include_router(venue_router)

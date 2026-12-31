@@ -21,3 +21,21 @@ export function personName(p: { firstname: string; lastname?: string | null }): 
 export function festivalName(f: { name: string; year?: number | null }): string {
   return f.year ? `${f.name} ${f.year}` : f.name
 }
+
+/** 75.4 → "1:15" */
+export function formatDuration(seconds: number): string {
+  const total = Math.round(seconds)
+  const [h, m, s] = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`
+}
+
+export function formatSize(bytes: number): string {
+  const units = ['o', 'Ko', 'Mo', 'Go']
+  let i = 0
+  while (bytes >= 1000 && i < units.length - 1) {
+    bytes /= 1000
+    i++
+  }
+  return `${bytes.toLocaleString('fr-FR', { maximumFractionDigits: i > 1 && bytes < 10 ? 1 : 0 })} ${units[i]}`
+}

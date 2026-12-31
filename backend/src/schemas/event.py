@@ -5,6 +5,7 @@ from schemas.venue import VenueResponse
 from schemas.festival import FestivalResponse
 from schemas.concert import ConcertCreate, ConcertResponse, ConcertListResponse
 from schemas.attendee import AttendeeResponse
+from schemas.media import MediaResponse
 
 
 class EventBase(BaseModel):
@@ -29,6 +30,7 @@ class EventResponse(EventBase):
     festival: Optional[FestivalResponse] = None
     concerts: Optional[List[ConcertResponse]] = None
     attendees: Optional[List[AttendeeResponse]] = None
+    media: List[MediaResponse] = []  # filled by the route, which knows who asks
 
     model_config = ConfigDict(from_attributes=True)
 

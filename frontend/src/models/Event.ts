@@ -2,6 +2,7 @@ import type { Concert } from './Concert'
 import type { Venue } from './Venue'
 import type { Festival } from './Festival'
 import type { Attendee } from './Attendee'
+import type { Media } from './Media'
 
 export interface Event {
   id: number
@@ -15,6 +16,8 @@ export interface Event {
   festival?: Festival
   concerts: Concert[]
   attendees?: Attendee[]
+  /** Only when a single event is loaded, not in the list */
+  media?: Media[]
 }
 
 export interface ConcertFormData {

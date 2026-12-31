@@ -1,5 +1,8 @@
 from datetime import date
 from typing import Iterable, List, Optional
+
+import media_files
+from crud import media as media_crud
 from models.artist import Artist
 from models.city import City
 from models.concert import Concert
@@ -22,6 +25,7 @@ def _base_query(db: Session):
         joinedload(Event.festival),
         selectinload(Event.attendees),
         selectinload(Event.concerts).joinedload(Concert.artist).joinedload(Artist.country),
+        selectinload(Event.media_items),
     )
 
 
@@ -52,7 +56,7 @@ def get_all(db: Session, user_id: Optional[int] = None) -> List[Event]:
     return q.order_by(Event.event_date.desc(), Event.id.desc()).all()
 
 
-def _get_editable(db: Session, event_id: int, user: User) -> Event:
+def get_editable(db: Session, event_id: int, user: User) -> Event:
     event = db.query(Event).filter(Event.id == event_id).first()
     if not event:
         raise HTTPException(status_code=404, detail=f"Concert {event_id} introuvable.")
@@ -133,7 +137,7 @@ def create(db: Session, event: EventCreate, user_id: int) -> Event:
 
 
 def update(db: Session, event_id: int, event: EventCreate, user: User) -> Event:
-    updated_event = _get_editable(db, event_id, user)
+    updated_event = get_editable(db, event_id, user)
     # An event without an owner can only be edited by an admin, who then adds their own people.
     owner_id = user.id if updated_event.user_id is None else updated_event.user_id
     attendees = _load_attendees(db, event, owner_id, updated_event.attendees)
@@ -155,11 +159,13 @@ def update(db: Session, event_id: int, event: EventCreate, user: User) -> Event:
 
 
 def delete(db: Session, event_id: int, user: User) -> dict:
-    event = _get_editable(db, event_id, user)
+    event = get_editable(db, event_id, user)
+    files = media_crud.tokens(event)
     try:
         db.delete(event)
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=400, detail=f"Le concert {event_id} est encore utilisé ailleurs.")
+    media_files.remove(files)
     return {"message": f"Concert {event_id} supprimé."}

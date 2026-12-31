@@ -102,8 +102,13 @@ async function mutate<T>(path: string, options: RequestInit): Promise<T> {
 
 export const api = {
   get: <T>(path: string) => cachedGet<T>(path),
+  /** GET that skips the cache */
+  fresh: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body: unknown) => mutate<T>(path, { method: 'POST', body: JSON.stringify(body) }),
   put: <T>(path: string, body: unknown) => mutate<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
+  patch: <T>(path: string, body: unknown) => mutate<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Raw content. Leaves the cache alone: a chunk of a file changes nothing that is shown. */
+  putBytes: <T>(path: string, body: Blob) => request<T>(path, { method: 'PUT', body }),
   delete: (path: string) => mutate<unknown>(path, { method: 'DELETE' }),
   upload: <T>(path: string, body: FormData) => mutate<T>(path, { method: 'POST', body }),
   download: async (path: string): Promise<Blob> => (await send(path)).blob(),

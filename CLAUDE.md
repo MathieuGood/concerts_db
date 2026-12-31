@@ -4,7 +4,7 @@
 
 - **URL:** `https://concerts.mathieubon.com` · **VPS port:** 8082 (nginx → Docker Compose)
 - **Deploy:** push `main` → GH Actions `test` job (pytest, type-check, build, `nginx -t`) → `deploy` job, only if it passes → SSH VPS → `git fetch origin && git checkout main && git reset --hard origin/main` + `docker compose -f docker-compose.prod.yml up -d --build`
-- **VPS dir:** `~/apps/concerts_db/` · **DB:** `/data/concerts_db.sqlite` (volume `./data:/data`)
+- **VPS dir:** `~/apps/concerts_db/` · **DB:** `/data/concerts_db.sqlite` (volume `./data:/data`) · **Files:** `/data/media/`
 - **GH secrets:** `VPS_SSH_KEY`, `VPS_HOST=51.91.98.35`, `VPS_USER=ubuntu`, `SECRET_KEY` (JWT signing, `openssl rand -hex 32`)
 - **Branches:** `dev` = development (GitHub default branch), `main` = production. Work on `dev` (or a short-lived branch merged into it), then a pull request `dev` → `main` to deploy. Never delete `dev`; bring it level with `main` after each deploy.
 - **CI on pull requests:** the `test` job only, no secrets needed. Workflow: `.github/workflows/deploy.yml`
@@ -76,15 +76,18 @@ backend/
 │   ├── csv_transfer.py      # CSV export/import, shared by the routes, the scripts and the dev seed
 │   ├── event_api.py         # name-based event operations behind /v1 (API keys)
 │   ├── name_api.py          # search, correct and delete names behind /v1/names
+│   ├── media_files.py       # files on disk: originals, display copies (Pillow, ffmpeg, pdfium)
 │   ├── dev_seed.py          # DEV=true only
 │   ├── database/database.py # engine (NullPool, foreign keys enforced), SessionLocal, get_db
 │   ├── auth/                # jwt.py, password.py (bcrypt), dependencies.py (get_current_user, get_optional_user, require_admin)
-│   ├── models/              # user, country, city, artist, venue, festival, event, concert, attendee, event_attendee_association, api_key (ApiKey, ApiLog)
+│   ├── models/              # user, country, city, artist, venue, festival, event, concert, attendee, event_attendee_association, media, api_key (ApiKey, ApiLog)
 │   ├── schemas/             # Pydantic; name.py = non-blank names; EventResponse includes user_id
 │   ├── crud/                # one per entity; names.py = case-insensitive name comparison and duplicate check
 │   ├── routes/              # one per entity + auth, admin, transfer, root
 │   └── scripts/             # import_csv, export_csv, backup_db
 └── tests/                   # pytest: auth, entities, events, CSV, v1
+
+tools/media.py               # sends files, and backs up the originals (runs on the Mac)
 
 frontend/
 ├── nginx.conf               # prod: SPA fallback, /api proxy, cache headers
@@ -95,7 +98,7 @@ frontend/
     ├── router/index.ts      # meta.public | requiresAuth | adminOnly | eventList; scroll restoration
     ├── services/            # api.ts (Bearer, GET cache, errors), session.ts (localStorage), *Service
     ├── components/          # AppHeader, AppTabBar (mobile), EventDetails, ConcertRow, EntityPicker,
-    │   │                    # *SelectOrCreate, AttendeeMultiSelect, LoadError, LinkedText, PasswordField
+    │   │                    # MediaGallery (files of an event), *SelectOrCreate, AttendeeMultiSelect, LoadError, LinkedText, PasswordField
     │   └── library/         # LibraryPage (generic entity page), EntityForm, EventLinks, FormField, SuggestInput, helpers
     ├── utils/               # search.ts (normalize), format.ts (dates, plurals, labels)
     └── views/               # EventList (home + event dialog), EventForm (dialog content), LibraryView, six entity views,
@@ -125,6 +128,7 @@ Router guard in `router/index.ts`: `public` → allow; else require auth; `admin
 - **Passwords:** 72 bytes at most (bcrypt), otherwise 422. Emails are compared ignoring case.
 - **Read access:** GET on events + shared entities (artists/venues/cities/countries/festivals) is **public**; there an invalid token counts as a guest, so the app checks `/auth/me` once at startup. GET `/attendee/` requires auth and is user-scoped.
 - **Privacy:** event comments, concert comments and attendees are only returned to the event's owner and admins (others get `""` / `[]`). Stripping is done on the response object in `routes/event.py`. Setlists and `i_played` are public.
+- **Files:** private ones (tickets by default) are for the event's owner and admins. Visitors get the display copies, without metadata; the original of a photo, video or sound (GPS position included) is only given to who can edit the event. PDF and plain files are given as they are. `GET /files/…` has no auth, since an `<img>` or `<video>` cannot send the token: the random name is the secret, and making a file private renames it. Responses go through `crud.media.visible()`.
 - **Write access:** POST/PUT/DELETE require auth.
 - **Per-user scoping:** `events.user_id`, `attendees.user_id`.
   - Events are **visible to all** but only editable/deletable by owner or admin.
@@ -176,6 +180,7 @@ User ── Event ── Festival (optional, shared)
 | `event_attendees` | event_id, attendee_id | M2M |
 | `attendees` | id, firstname, lastname, user_id | unique (firstname, lastname, user_id) |
 | `concerts` | id, comments, setlist, i_played, event_id, artist_id | cascade with event |
+| `media` | id, event_id, kind, caption, is_private, token, original_token, filename, size, sha256, status, type, display, has_thumb, width, height, duration, created_at | kind (`poster`, `photo`, `video`, `ticket`, `other`) is chosen, type (`image`, `video`, `audio`, `pdf`, `file`) is detected; unique (event_id, sha256); deleted with the event, files included |
 | `api_keys` | id, name, key_hash, scope, user_id, created_at, last_used_at | SHA-256 of the key; deleted when revoked |
 | `api_log` | id, key_name, user_id, event_id, changes, created_at | changes made through /v1 |
 
@@ -203,6 +208,7 @@ Name-based operations under `https://concerts.mathieubon.com/api/v1` (`event_api
 - **`POST /v1/events`**: creates the event of that date and venue, or completes it. Never removes anything; sending it twice changes nothing. Returns `status` (`created` / `updated` / `unchanged`), `changes`, `warnings`, `event`.
 - **`PATCH /v1/events/{id}`**: corrects an event. The values given replace the stored ones (`date`, `venue` + `city`, `name`, `comment`, `festival`), `null` empties `name` or `festival`; `artists` and `attendees` add or correct, `remove_attendees` takes people off. Same `dry_run`, 409 and answer as the POST. 400 if that date and venue are taken.
 - **`DELETE /v1/events/{id}`** and **`/v1/events/{id}/concerts/{concert_id}`** (one artist): `delete` scope.
+- **Files:** `python3 tools/media.py add EVENT_ID FILE… --kind poster [--caption …] [--private]` (any type, 4 GB at most, the same file twice changes nothing). Behind it: `POST /v1/events/{id}/media` (`filename`, `size`, `kind`, `caption`, `is_private`) → `PUT /v1/media/{id}/content?offset=` in chunks **below 1 MB** (limit of the host's nginx) → `POST /v1/media/{id}/complete`. `PATCH` / `DELETE /v1/media/{id}`. Events list their `media`.
 - **`GET /v1/names/{kind}?q=`** (`artists`, `venues`, `cities`, `countries`, `festivals`, `attendees`): `id`, `name`, `detail`, `used`. **`PATCH /v1/names/{kind}/{id}`** `{name, year}` corrects a name everywhere; **`DELETE`** (`delete` scope) only if `used` is 0.
 - **`GET /auth/keys/log`** (user session, not a key): journal of the changes made with keys, replaced values included.
 
@@ -227,6 +233,7 @@ Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`,
 - **Events:** the list stays mounted while an event is open in the dialog above it, which keeps search, filters and scroll. Search, filters and order live in the URL.
 - **Inline creation:** `ArtistSelectOrCreate` / `VenueSelectOrCreate` / `FestivalSelectOrCreate` wrap `EntityPicker`; people use `AttendeeMultiSelect`.
 - **Entity pages:** each view passes a config (data, columns, form) to `LibraryPage`: one responsive list with sortable headers, expandable rows, add/edit form (`useRowEditing`, one draft at a time).
+- **Files:** the original is kept byte for byte in `originals/` and never modified; what the app shows is made from it in `display/`: WebP (2000 px + a 480 px thumbnail), MP4 H.264 or M4A. The type is detected from the content. Images and PDF are converted at once, videos and sounds one at a time in a background thread (`status: processing`, resumed after a restart). Names never change, hence the one-year cache. The same routes serve the app and `/v1` (`routes/media.py`). Only `GET /event/{id}` returns `media`, not the list.
 - **Feedback:** `useNotify` for toasts, `useAsk` for confirmations. A failed save keeps the form open. In the event form, missing fields are shown inline (`FieldError`), and an open inline creation form blocks saving (`useNestedForms`).
 - **Touch sizes:** the Tailwind variant `touch:` (narrow screen or coarse pointer) gives controls their 44px, see `styles.css`.
 - **Stats:** the year and the filter live in the URL (`?annee=2019&scene=oui`).
@@ -252,7 +259,7 @@ event_date,event_name,venue,city,country,festival,artists,concert_comments,setli
 ## Known gaps
 
 - World map / city heatmap: planned (add lat/lng, geocode Nominatim, Leaflet).
-- Backups stay on the VPS: no email/NAS delivery, no rotation.
+- Backups stay on the VPS: no email/NAS delivery, no rotation. `/data/media` is not in them: run `python3 tools/media.py pull DIRECTORY` to copy the missing originals to this computer (checked by SHA-256).
 - No database migrations.
 
 ---

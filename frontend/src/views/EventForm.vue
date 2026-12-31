@@ -379,7 +379,13 @@ async function deleteEvent() {
 
     <LoadError v-else-if="loadError" :message="loadError" @retry="load" />
 
-    <EventDetails v-else-if="!isEditMode && eventData" :event="eventData" class="px-5 sm:px-8 pt-3 pb-10" />
+    <EventDetails
+      v-else-if="!isEditMode && eventData"
+      :event="eventData"
+      :editable="canEdit"
+      class="px-5 sm:px-8 pt-3 pb-10"
+      @media-change="patchEvent(() => ({ media: $event }))"
+    />
 
     <template v-else>
       <div class="flex-1 px-5 sm:px-8 pt-[calc(env(safe-area-inset-top)+1.5rem)] sm:pt-8 pb-10 space-y-6">
