@@ -6,6 +6,7 @@
 - **Deploy:** push `main` → GH Actions `test` job (pytest, type-check, build, `nginx -t`) → `deploy` job, only if it passes → SSH VPS → `git fetch origin && git checkout main && git reset --hard origin/main` + `docker compose -f docker-compose.prod.yml up -d --build`
 - **VPS dir:** `~/apps/concerts_db/` · **DB:** `/data/concerts_db.sqlite` (volume `./data:/data`)
 - **GH secrets:** `VPS_SSH_KEY`, `VPS_HOST=51.91.98.35`, `VPS_USER=ubuntu`, `SECRET_KEY` (JWT signing, `openssl rand -hex 32`)
+- **Branches:** `dev` = development (GitHub default branch), `main` = production. Work on `dev` (or a short-lived branch merged into it), then a pull request `dev` → `main` to deploy. Never delete `dev`; bring it level with `main` after each deploy.
 - **CI on pull requests:** the `test` job only, no secrets needed. Workflow: `.github/workflows/deploy.yml`
 - **Infra docs:** `/Users/mathieugood/guru_code/vps/CLAUDE.md`
 - **Admin login:** `bon.mathieu@gmail.com` / (password changed via `/admin`)
@@ -256,31 +257,43 @@ event_date,event_name,venue,city,country,festival,artists,concert_comments,setli
 
 ---
 
+## Ajouter et corriger des concerts (travail en cours)
+
+**Pour reprendre : lire `~/SynologyDrive/Concerts/SUIVI_NOTE_CONCERTS.md`**, en commençant par « ▶️ Reprendre ici ». C'est la seule référence de l'avancement : soirée suivante, questions en attente, personnes à interroger, journal. Ce dépôt est public : noms de proches et détails des soirées restent dans le suivi, jamais ici.
+
+Règles fixées par l'utilisateur :
+- **Une seule soirée par message**, jamais de lot.
+- **Rien n'est ajouté, modifié ou supprimé en prod sans sa validation**, entrée par entrée.
+- Citer d'abord sa note **mot pour mot** (`backup/note_apple_20261224/note.txt`), ou dire que la soirée n'y figure pas.
+- Un billet prouve un achat, pas une présence : demander s'il y était, avec qui, et quels groupes il a vus.
+- Donner les preuves (billet, mail, page web ouverte) et dire ce qui reste incertain.
+- Gmail et l'app Notes : lecture seule ; demander avant de télécharger une pièce jointe.
+
+Déroulé d'une soirée :
+1. Réunir les sources, puis chercher la soirée en base (`GET /v1/events?date=…`, `?artist=…`).
+2. Proposer l'entrée et attendre la réponse.
+3. `POST` (nouvelle soirée) ou `PATCH` (correction) avec `dry_run: true`, contrôler `changes` et `warnings`, puis envoyer sans.
+4. Relire la soirée avec un `GET`.
+5. Mettre à jour le suivi : ligne concernée, journal, « ▶️ Reprendre ici ».
+
 ## Traitement des billets de concert (ticket processing)
 
 Workflow pour matcher des billets JPEG scannés contre la DB prod et organiser les fichiers.
 
 ### Dossiers
-- **Billets source :** `~/SynologyDrive/Concerts/concert_tickets/` — fichiers JPEG (`UUID_…_c.jpeg` / `…_a.jpeg`, format iOS Photos) **ou PDF**
+- **Billets source :** `~/SynologyDrive/Concerts/scanned_concert_tickets/` — fichiers JPEG (`UUID_…_c.jpeg` / `…_a.jpeg`, format iOS Photos) **ou PDF**
+- **Billets PDF et mails à traiter :** `~/SynologyDrive/Concerts/billets_a_traiter/`
 - **Matchés prod :** sous-dossier `prod_ok/` — fichiers renommés `YYYY-MM-DD_Artiste1-Artiste2_Salle-Ville.jpeg`
-- **Rapport :** `concert_tickets/RAPPORT_BILLETS.md` — état complet de chaque fichier
+- **Rapport :** `scanned_concert_tickets/RAPPORT_BILLETS.md` — état complet de chaque fichier
 
 ### Convention de renommage
 `YYYY-MM-DD_Artiste1-Artiste2_Salle-Ville.jpeg` — sans accents, espaces → tirets, caractères spéciaux supprimés.
 Doublon (2 billets même event) : suffixe `_b` sur le second.
 
 ### Méthode de vérification prod
-**Référence fiable : exporter le CSV complet depuis le VPS, pas l'API.**
-```bash
-# Sur le VPS
-docker exec concerts_db-backend-1 uv run python src/scripts/export_csv.py > ~/apps/concerts_db/backups/<fichier>.csv
-# Récupérer localement
-scp ubuntu@51.91.98.35:~/apps/concerts_db/backups/<fichier>.csv ~/SynologyDrive/Concerts/
-```
-Format CSV : `event_date,event_name,venue,city,country,festival,artists,concert_comments,setlist,attendees,event_comments,festival_year,i_played`  
-Artistes séparés par `;`. Dates en ISO `YYYY-MM-DD`.
+Interroger l'API v1 : `GET /v1/events?date=…` pour un billet, `GET /v1/events?limit=500` pour tout avoir (enregistrer dans un fichier, puis filtrer).
 
-> ⚠️ **Ne pas utiliser `GET /api/event/` via WebFetch** — liste tronquée par la limite de tokens, rate les events les plus anciens (tri par date desc, les pre-2012 coupés).
+> ⚠️ **Ne pas utiliser `GET /api/event/` via WebFetch** : la réponse est tronquée et les events les plus anciens manquent.
 
 ### Catégories du rapport
 - ✅ **Trouvé en prod** → renommer + déplacer dans `prod_ok/`
@@ -289,12 +302,12 @@ Artistes séparés par `;`. Dates en ISO `YYYY-MM-DD`.
 - ❌ **Exclus** → non-concerts (sport, musée, clubbing, tourisme)
 
 ### Pièges connus
-- **Format date sur billets US** : `02/05/2009` en France = 2 mai, mais si billet américain = February 5. Vérifier contre le CSV.
+- **Format date sur billets US** : `02/05/2009` en France = 2 mai, mais si billet américain = February 5. Vérifier en base.
 - **Billets de festivals multi-jours** : le pass global ≠ les entrées journalières en prod. Vérifier chaque jour séparément.
-- **Gap IDs en prod** : des events avec des IDs non-séquentiels (entrées supprimées puis recréées) peuvent exister — le CSV export les inclut tous.
+- **Gap IDs en prod** : des events avec des IDs non-séquentiels (entrées supprimées puis recréées) peuvent exister.
 
 ### Rapport précédent (session 2026-04-19)
-`~/SynologyDrive/Concerts/concert_tickets/` — 144 fichiers traités :
+`~/SynologyDrive/Concerts/scanned_concert_tickets/` — 144 fichiers traités :
 - ✅ 107 matchés en prod (dans `prod_ok/`)
 - 🆕 7 à créer
 - ⚠️ 8 données incomplètes
