@@ -1,4 +1,5 @@
 from datetime import date
+from datetime import date as date_type  # for classes where a field named date has a default
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -50,6 +51,50 @@ class EventInput(_Input):
         if (self.venue is None) == (self.venue_id is None):
             raise ValueError("indiquer soit venue, soit venue_id")
         return self
+
+
+class EventPatch(_Input):
+    """Values given replace the stored ones; `name` and `festival` can be null to empty them."""
+
+    date: Optional[date_type] = None
+    venue: Optional[Name] = None
+    venue_id: Optional[int] = Field(None, description="Existing venue, instead of its name")
+    city: Optional[Name] = Field(None, description="Of the venue; required for a new one")
+    country: Optional[Name] = Field(None, description="Required for a new city")
+    name: Optional[Name] = None
+    comment: Optional[str] = None
+    festival: Optional[FestivalInput] = None
+    artists: List[ArtistInput] = Field([], description="Artists to add or correct; the others stay")
+    attendees: List[Name] = Field([], description="People to add")
+    remove_attendees: List[Name] = Field([], description="People to take off this event")
+    confirm_new: List[str] = Field([], description="Names to create even though similar ones exist")
+    dry_run: bool = Field(False, description="Report what would change without writing")
+
+    @model_validator(mode="after")
+    def _one_venue(self):
+        if self.venue is not None and self.venue_id is not None:
+            raise ValueError("indiquer soit venue, soit venue_id")
+        if (self.city or self.country) and self.venue is None:
+            raise ValueError("city et country précisent venue : indiquer aussi venue")
+        return self
+
+
+class NamePatch(_Input):
+    name: Optional[Name] = None
+    year: Optional[int] = Field(None, ge=1, le=9999, description="Festivals only")
+
+    @model_validator(mode="after")
+    def _something(self):
+        if self.name is None and self.year is None:
+            raise ValueError("indiquer name ou year")
+        return self
+
+
+class NameOutput(BaseModel):
+    id: int
+    name: str
+    detail: str = Field(description="City of a venue, country of a city or artist, year of a festival")
+    used: int = Field(description="Number of events (venues for a city, cities for a country)")
 
 
 class ConcertOutput(BaseModel):

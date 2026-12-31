@@ -174,3 +174,76 @@ def test_deleting_a_user_deletes_their_keys(admin, bob):
     key = Api(bob)
     admin.delete(f"/admin/users/{bob.id}")
     key("GET", "/v1/events", 401)
+
+
+def test_patch_replaces_only_what_is_given(api, alice):
+    before = api.save(**EVENING, attendees=["Jean Bon", "Ann Onym"], festival={"name": "Artefacts"})["event"]
+    path = f"/v1/events/{before['id']}"
+    body = {"date": "2007-02-10", "remove_attendees": ["jean bon"], "artists": [{"name": "Zion Train", "comment": "live"}]}
+    dry = api("PATCH", path, json={**body, "dry_run": True})
+    assert api("GET", path) == before
+    r = api("PATCH", path, json=body)
+    assert (r["status"], r["changes"]) == ("updated", dry["changes"])
+    after = api("GET", path)
+    assert after["date"] == "2007-02-10" and after["attendees"] == ["Ann Onym"]
+    assert after["artists"][1]["comment"] == "live"
+    for field in ("venue", "festival", "comment", "name"):
+        assert after[field] == before[field]
+    # The replaced values can be found again in the log.
+    log = alice.get("/auth/keys/log")[0]["changes"]
+    assert "2006-05-18" in log and "dub" in log
+
+
+def test_patch_venue_and_nulls(api):
+    event = api.save(**EVENING, name="Soirée", festival={"name": "Artefacts"})["event"]
+    path = f"/v1/events/{event['id']}"
+    assert issues(api("PATCH", path, 409, json={"venue": "Molodoï"})) == [("city", "missing")]
+    api("PATCH", path, 422, json={"city": "Strasbourg"})
+    r = api("PATCH", path, json={"venue": "Molodoï", "city": "Strasbourg", "name": None, "festival": None})
+    assert (r["event"]["venue"], r["event"]["name"], r["event"]["festival"]) == ("Molodoï", None, None)
+    assert api("PATCH", path, json={"venue": "molodoï"})["status"] == "unchanged"
+    assert api("GET", path) == r["event"]
+
+
+def test_patch_refusals_write_nothing(api, bob):
+    first = api.save(**EVENING)["event"]
+    second = api.save(**{**EVENING, "date": "2008-01-01"})["event"]
+    path = f"/v1/events/{second['id']}"
+    assert "n° " in api("PATCH", path, 400, json={"date": first["date"]})
+    r = api("PATCH", path, 409, json={"date": "2009-01-01", "remove_attendees": ["Personne"]})
+    assert issues(r) == [("remove_attendees", "missing")]
+    assert api("GET", path) == second
+    Api(bob)("PATCH", path, 404, json={"date": "2009-01-01"})
+    Api(bob, "read")("PATCH", path, 403, json={"date": "2009-01-01"})
+
+
+def test_names(api, alice, bob):
+    event = api.save(**EVENING, attendees=["Jean Bon"], festival={"name": "Artefacts"})["event"]
+    for kind in ("artists", "venues", "cities", "countries", "festivals", "attendees"):
+        assert all(n["used"] == 1 for n in api("GET", f"/v1/names/{kind}"))
+    phaze = api("GET", "/v1/names/artists?q=phaze")[0]
+    path = f"/v1/names/artists/{phaze['id']}"
+    assert api("PATCH", path, json={"name": "La Phâze"})["name"] == "La Phâze"
+    assert api("GET", f"/v1/events/{event['id']}")["artists"][0]["name"] == "La Phâze"
+    assert "existe déjà" in api("PATCH", path, 400, json={"name": "zion train"})
+    api("PATCH", path, 422, json={"year": 2006})
+    api("PATCH", path, 422, json={})
+    assert len(alice.get("/auth/keys/log")) == 2  # refusals are not logged
+    festival = api("GET", "/v1/names/festivals")[0]
+    r = api("PATCH", f"/v1/names/festivals/{festival['id']}", json={"year": 2007})
+    assert (r["name"], r["detail"]) == ("Artefacts", "2007")
+    # People stay private.
+    jean = api("GET", "/v1/names/attendees")[0]
+    assert Api(bob)("GET", "/v1/names/attendees") == []
+    Api(bob)("PATCH", f"/v1/names/attendees/{jean['id']}", 404, json={"name": "X"})
+    assert api("PATCH", f"/v1/names/attendees/{jean['id']}", json={"name": "Jean Bonneau"})["name"] == "Jean Bonneau"
+
+
+def test_only_unused_names_can_be_deleted(alice, artist):
+    full = Api(alice, "delete")
+    full.save(**EVENING)
+    used = full("GET", "/v1/names/artists?q=phaze")[0]
+    assert "encore utilisé" in full("DELETE", f"/v1/names/artists/{used['id']}", 400)
+    Api(alice)("DELETE", f"/v1/names/artists/{artist['id']}", 403)
+    assert full("DELETE", f"/v1/names/artists/{artist['id']}")["name"] == "Justice"
+    assert full("GET", "/v1/names/artists?q=justice") == []

@@ -1,9 +1,10 @@
-"""Name-based API for scripts and agents, authenticated with a personal API key (see event_api.py).
+"""Name-based API for scripts and agents, authenticated with a personal API key.
 
-A key only sees and changes its owner's events, even if the owner is an admin.
+A key only sees and changes its owner's events and people, even if the owner is an admin. Artists,
+places and festivals are shared, as in the app. See event_api.py and name_api.py.
 """
 from datetime import date
-from typing import Optional
+from typing import Callable, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -11,12 +12,13 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 import event_api
+import name_api
 from auth.dependencies import bearer
 from crud import api_key as api_key_crud
 from database.database import get_db
 from models.api_key import ApiKey
 from schemas.response import ApiResponse
-from schemas.v1 import EventInput, EventOutput, EventPage, SaveResult
+from schemas.v1 import EventInput, EventOutput, EventPage, EventPatch, NameOutput, NamePatch, SaveResult
 
 router = APIRouter(prefix="/v1", tags=["v1"])
 
@@ -30,6 +32,17 @@ def require_key(scope: str):
         return api_key_crud.authenticate(db, credentials.credentials, scope)
 
     return dependency
+
+
+def _or_issues(write: Callable[[], SaveResult]):
+    """409 with `data.issues` means nothing was written and a choice is needed."""
+    try:
+        return ApiResponse(success=True, data=write())
+    except event_api.NeedsDecision as e:
+        message = "Rien n'a été écrit : " + " ".join(f"[{i['field']}] {i['message']}" for i in e.issues)
+        return JSONResponse(
+            status_code=409, content={"success": False, "data": {"issues": e.issues}, "message": message}
+        )
 
 
 @router.get("/events", response_model=ApiResponse[EventPage])
@@ -66,13 +79,15 @@ def save_event(body: EventInput, key: ApiKey = Depends(require_key("write")), db
 
     409 with `data.issues` means nothing was written and a choice is needed.
     """
-    try:
-        return ApiResponse(success=True, data=event_api.save(db, body, key))
-    except event_api.NeedsDecision as e:
-        message = "Rien n'a été écrit : " + " ".join(f"[{i['field']}] {i['message']}" for i in e.issues)
-        return JSONResponse(
-            status_code=409, content={"success": False, "data": {"issues": e.issues}, "message": message}
-        )
+    return _or_issues(lambda: event_api.save(db, body, key))
+
+
+@router.patch("/events/{event_id}", response_model=ApiResponse[SaveResult])
+def patch_event(
+    event_id: int, body: EventPatch, key: ApiKey = Depends(require_key("write")), db: Session = Depends(get_db)
+):
+    """Correct an event: the values given replace the stored ones. Same 409 as the creation."""
+    return _or_issues(lambda: event_api.patch(db, event_id, body, key))
 
 
 @router.delete("/events/{event_id}", response_model=ApiResponse[EventOutput])
@@ -87,3 +102,35 @@ def delete_concert(
 ):
     """Remove one artist from an event; returns what is left."""
     return ApiResponse(success=True, data=event_api.delete_concert(db, event_id, concert_id, key))
+
+
+@router.get("/names/{kind}", response_model=ApiResponse[List[NameOutput]])
+def search_names(
+    kind: name_api.Kind,
+    q: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=2000),
+    key: ApiKey = Depends(require_key("read")),
+    db: Session = Depends(get_db),
+):
+    """Existing names, alphabetically. `q` ignores case and accents and matches part of the name."""
+    return ApiResponse(success=True, data=name_api.search(db, kind, q, limit, key.user_id))
+
+
+@router.patch("/names/{kind}/{row_id}", response_model=ApiResponse[NameOutput])
+def update_name(
+    kind: name_api.Kind,
+    row_id: int,
+    body: NamePatch,
+    key: ApiKey = Depends(require_key("write")),
+    db: Session = Depends(get_db),
+):
+    """Correct a name everywhere it is used."""
+    return ApiResponse(success=True, data=name_api.update(db, kind, row_id, body, key))
+
+
+@router.delete("/names/{kind}/{row_id}", response_model=ApiResponse[NameOutput])
+def delete_name(
+    kind: name_api.Kind, row_id: int, key: ApiKey = Depends(require_key("delete")), db: Session = Depends(get_db)
+):
+    """Delete a name that nothing uses any more."""
+    return ApiResponse(success=True, data=name_api.delete(db, kind, row_id, key))

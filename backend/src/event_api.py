@@ -1,14 +1,15 @@
 """Name-based event operations behind the /v1 API, meant to be driven by an agent such as Claude.
 
-One call describes an evening. It only ever adds: nothing is removed, and a value already filled
-in is replaced only with `overwrite`. If a name is ambiguous or close to an existing one, nothing
-is written and the candidates are returned.
+`save` describes an evening and only ever adds: nothing is removed, and a value already filled in
+is replaced only with `overwrite`. `patch` corrects one event and replaces the values it is given.
+Either way, if a name is ambiguous or close to an existing one, nothing is written and the
+candidates are returned.
 """
 import re
 import unicodedata
 from datetime import date
 from difflib import SequenceMatcher
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
@@ -25,7 +26,7 @@ from models.country import Country
 from models.event import Event
 from models.festival import Festival
 from models.venue import Venue
-from schemas.v1 import ArtistInput, EventInput, EventOutput, SaveResult
+from schemas.v1 import ArtistInput, EventInput, EventOutput, EventPatch, SaveResult
 
 SIMILAR = 0.85
 
@@ -134,10 +135,11 @@ def get_own(db: Session, event_id: int, user_id: int) -> Event:
 
 
 class _Saver:
-    def __init__(self, db: Session, data: EventInput, user_id: int):
+    def __init__(self, db: Session, data: EventInput | EventPatch, user_id: int):
         self.db = db
         self.data = data
         self.user_id = user_id
+        self.overwrite = isinstance(data, EventPatch) or data.overwrite
         self.confirmed = {name_key(n) for n in data.confirm_new}
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -237,8 +239,8 @@ class _Saver:
             self.changes.append(f"artiste créé : {item.name}")
         return row
 
-    def _festival(self) -> Optional[Festival]:
-        name, year = self.data.festival.name, self.data.festival.year or self.data.date.year
+    def _festival(self, event: Event) -> Optional[Festival]:
+        name, year = self.data.festival.name, self.data.festival.year or event.event_date.year
         rows = self.db.query(Festival).all()
         editions = [f for f in rows if name_key(f.name) == name_key(name)]
         # An edition stored without a year is only used if the caller did not ask for a given one.
@@ -266,19 +268,20 @@ class _Saver:
             self.changes.append(f"personne créée : {name}")
         return row
 
-    def _set(self, target, attribute: str, value, label: str, show=lambda v: v):
-        """Fill in a value; one that is already there needs `overwrite`."""
+    def _set(self, target, attribute: str, value, label: str, show=lambda v: v, show_old=None):
+        """Fill in a value; one that is already there needs `overwrite`, and is kept in the log."""
         current = getattr(target, attribute)
         if value is None or value == current or (not value and not current):
             return
-        if current and not self.data.overwrite:
+        if current and not self.overwrite:
             self._issue(
                 label, str(show(value)), "conflict",
                 f"Déjà renseigné : « {show(current)} ». Utiliser overwrite pour le remplacer.",
             )
             return
         setattr(target, attribute, value)
-        self.changes.append(f"{label} : {show(value)}")
+        before = f" (avant : « {(show_old or show)(current)} »)" if current else ""
+        self.changes.append(f"{label} : {show(value)}{before}")
 
     def _concert(self, event: Event, item: ArtistInput, artist: Artist):
         found = [c for c in event.concerts if c.artist is artist]
@@ -297,34 +300,18 @@ class _Saver:
             self._set(
                 concert, "setlist", "\n".join(s for s in songs if s), f"setlist de {artist.name}",
                 lambda v: f"{len(v.splitlines())} morceau(x)",
+                lambda v: " | ".join(v.splitlines()),
             )
         self._set(concert, "i_played", item.i_played, f"j'ai joué avec {artist.name}", lambda v: "oui" if v else "non")
 
-    def save(self) -> tuple[Event, str]:
+    def _fill(self, event: Event):
+        """Apply everything but the date and the venue."""
         data = self.data
-        venue = self._venue()
-        event = None
-        if venue is not None and venue.id is not None:
-            event = (
-                self.db.query(Event)
-                .filter(Event.event_date == data.date, Event.venue_id == venue.id, Event.user_id == self.user_id)
-                .first()
-            )
-        created = event is None
-        if created:
-            others = self.db.query(Event).filter(Event.event_date == data.date, Event.user_id == self.user_id)
-            self.warnings += [
-                f"Un autre concert existe déjà ce jour-là : n° {e.id}, {_venue_label(e.venue)}." for e in others
-            ]
-            # Not attached to the session yet, so that a refused request leaves nothing behind.
-            event = Event(event_date=data.date, comments="", user_id=self.user_id)
-            self.changes.append("concert créé")
-
         if data.name:
             self._set(event, "name", data.name, "nom")
         self._set(event, "comments", data.comment, "commentaire")
         if data.festival:
-            festival = self._festival()
+            festival = self._festival(event)
             if festival is not None:
                 self._set(event, "festival", festival, "festival", _festival_label)
 
@@ -343,6 +330,71 @@ class _Saver:
                 event.attendees.append(person)
                 self.changes.append(f"personne ajoutée : {name}")
 
+    def _warn_same_day(self, day: date, event_id: Optional[int] = None):
+        others = self.db.query(Event).filter(Event.event_date == day, Event.user_id == self.user_id)
+        self.warnings += [
+            f"Un autre concert existe déjà ce jour-là : n° {e.id}, {_venue_label(e.venue)}."
+            for e in others if e.id != event_id
+        ]
+
+    def _at(self, day: date, venue: Venue) -> Optional[Event]:
+        if venue.id is None:
+            return None
+        return (
+            self.db.query(Event)
+            .filter(Event.event_date == day, Event.venue_id == venue.id, Event.user_id == self.user_id)
+            .first()
+        )
+
+    def patch(self, event: Event) -> tuple[Event, str]:
+        data = self.data
+        day = data.date or event.event_date
+        venue = self._venue() if data.venue or data.venue_id is not None else event.venue
+        if venue is not None:
+            taken = self._at(day, venue)
+            if taken is not None and taken is not event:
+                raise HTTPException(
+                    status_code=400, detail=f"Le concert n° {taken.id} occupe déjà cette date et cette salle."
+                )
+        if day != event.event_date:
+            self._warn_same_day(day, event.id)
+            self._set(event, "event_date", day, "date")
+        if venue is not None:
+            self._set(event, "venue", venue, "salle", _venue_label)
+
+        # An explicit null empties the field.
+        for field, label, show in (("name", "nom", str), ("festival", "festival", _festival_label)):
+            current = getattr(event, field)
+            if field in data.model_fields_set and getattr(data, field) is None and current:
+                setattr(event, field, None)
+                self.changes.append(f"{label} effacé (avant : « {show(current)} »)")
+        for name in data.remove_attendees:
+            found = [a for a in event.attendees if name_key(_full_name(a)) == name_key(name)]
+            if not found:
+                self._issue(
+                    "remove_attendees", name, "missing", "Cette personne ne figure pas dans ce concert.",
+                    [{"id": a.id, "name": _full_name(a)} for a in event.attendees],
+                )
+            for person in found:
+                event.attendees.remove(person)
+                self.changes.append(f"personne retirée : {name}")
+        self._fill(event)
+        if self.issues:
+            raise NeedsDecision(self.issues)
+        return event, "updated" if self.changes else "unchanged"
+
+    def save(self) -> tuple[Event, str]:
+        data = self.data
+        venue = self._venue()
+        event = self._at(data.date, venue) if venue is not None else None
+        created = event is None
+        if created:
+            self._warn_same_day(data.date)
+            # Not attached to the session yet, so that a refused request leaves nothing behind.
+            event = Event(event_date=data.date, comments="", user_id=self.user_id)
+            self.changes.append("concert créé")
+        self._fill(event)
+
         if created and not data.artists:
             self._issue("artists", "", "missing", "Un nouveau concert a besoin d'au moins un artiste.")
         if self.issues:
@@ -355,10 +407,22 @@ class _Saver:
 
 def save(db: Session, data: EventInput, key: ApiKey) -> SaveResult:
     """Create the event of that date and venue, or complete it. Sending it twice changes nothing."""
+    return _apply(db, data, key, lambda saver: saver.save())
+
+
+def patch(db: Session, event_id: int, data: EventPatch, key: ApiKey) -> SaveResult:
+    """Correct one event: the values given replace the stored ones, the others are untouched."""
+    event = get_own(db, event_id, key.user_id)
+    return _apply(db, data, key, lambda saver: saver.patch(event))
+
+
+def _apply(
+    db: Session, data: EventInput | EventPatch, key: ApiKey, action: Callable[[_Saver], tuple[Event, str]]
+) -> SaveResult:
     key_name, user_id = key.name, key.user_id
     saver = _Saver(db, data, user_id)
     try:
-        event, status = saver.save()
+        event, status = action(saver)
         # Read before writing: with dry_run, new rows then have no id yet.
         if data.dry_run:
             output = to_output(event)
