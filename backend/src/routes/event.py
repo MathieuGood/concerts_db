@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from auth.dependencies import get_current_user, get_optional_user
+from crud import media as media_crud
 from crud.event import can_access, create, delete, get, get_all, update
 from database.database import get_db
 from models.event import Event
@@ -16,12 +17,15 @@ router = APIRouter()
 
 
 def _visible(event: Event, schema: type[BaseModel], user: Optional[User]) -> BaseModel:
-    """Only the owner and admins see free-text comments and who attended.
+    """Only the owner and admins see free-text comments, private files and who attended.
 
     Works on the response object, never on the ORM one, so nothing can be written back.
     """
     response = schema.model_validate(event)
-    if not can_access(event, user):
+    full = can_access(event, user)
+    if isinstance(response, EventResponse):
+        response.media = media_crud.visible(event, full)
+    if not full:
         response.comments = ""
         response.attendees = []
         for concert in response.concerts or []:
@@ -54,7 +58,7 @@ def create_event(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return ApiResponse(success=True, data=create(db, event, current_user.id))
+    return ApiResponse(success=True, data=_visible(create(db, event, current_user.id), EventResponse, current_user))
 
 
 @router.put("/event/{event_id}", response_model=ApiResponse[EventResponse])
@@ -64,7 +68,7 @@ def update_event(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return ApiResponse(success=True, data=update(db, event_id, event, current_user))
+    return ApiResponse(success=True, data=_visible(update(db, event_id, event, current_user), EventResponse, current_user))
 
 
 @router.delete("/event/{event_id}")

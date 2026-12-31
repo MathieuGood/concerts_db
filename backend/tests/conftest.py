@@ -6,6 +6,7 @@ import tempfile
 _tmp = tempfile.TemporaryDirectory(prefix="concerts_db_tests_")
 os.environ["DATABASE_URI"] = f"sqlite+pysqlite:///{_tmp.name}/test.sqlite"
 os.environ["SECRET_KEY"] = "test"
+os.environ["MEDIA_DIR"] = f"{_tmp.name}/media"
 os.environ["DEV"] = "false"
 os.environ["SQL_ECHO"] = "false"
 

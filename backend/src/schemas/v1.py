@@ -4,6 +4,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from schemas.media import MediaResponse
 from schemas.name import Name
 
 
@@ -118,6 +119,7 @@ class EventOutput(BaseModel):
     comment: str
     artists: List[ConcertOutput]
     attendees: List[str]
+    media: List[MediaResponse]
 
 
 class EventPage(BaseModel):
