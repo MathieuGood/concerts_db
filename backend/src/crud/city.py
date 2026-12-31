@@ -5,6 +5,7 @@ from crud import country as country_crud
 from crud.names import reject_duplicate, renamed
 from models.city import City
 from schemas.city import CityCreate
+from schemas.position import apply
 
 
 def _with_country(db: Session, city_id: int) -> City:
@@ -40,6 +41,7 @@ def create(db: Session, city: CityCreate) -> City:
     _validate(db, city)
     try:
         new_city = City(name=city.name, country_id=city.country_id)
+        apply(new_city, city, "latitude", "longitude")
         db.add(new_city)
         db.commit()
         return _with_country(db, new_city.id)
@@ -56,6 +58,7 @@ def update(db: Session, city_id: int, city: CityCreate) -> City:
     try:
         updated.name = renamed(updated.name, city.name)
         updated.country_id = city.country_id
+        apply(updated, city, "latitude", "longitude")
         db.commit()
         return _with_country(db, updated.id)
     except IntegrityError:

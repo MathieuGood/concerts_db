@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -16,6 +16,23 @@ if engine.dialect.name == "sqlite":
     @event.listens_for(engine, "connect")
     def _enable_foreign_keys(dbapi_connection, _record):
         dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+
+def add_missing_columns(metadata, engine=engine) -> None:
+    """Add to existing tables the columns the models gained since: create_all only creates tables.
+
+    Only columns that can be null: SQLite could not fill the others.
+    """
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table in metadata.sorted_tables:
+            existing = {column["name"] for column in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name not in existing:
+                    if not column.nullable:
+                        raise RuntimeError(f"{table.name}.{column.name}: add this column by hand")
+                    kind = column.type.compile(engine.dialect)
+                    connection.exec_driver_sql(f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {kind}')
 
 
 def get_db():

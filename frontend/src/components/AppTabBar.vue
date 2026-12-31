@@ -1,20 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRoute } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 import { useNavigation } from '@/composables/useNavigation'
 
-const route = useRoute()
 const { user } = useAuth()
 const { links, scrollToTop } = useNavigation()
 
-const [concerts, library, stats] = links
+const [concerts, map, library, stats] = links
 
-const account = computed(() =>
-  user.value
-    ? { to: '/profile', label: 'Profil', icon: 'pi pi-user', isActive: () => ['/profile', '/admin', '/import'].includes(route.path) }
-    : { to: '/login', label: 'Connexion', icon: 'pi pi-sign-in', isActive: () => route.path === '/login' },
-)
 </script>
 
 <template>
@@ -22,7 +14,7 @@ const account = computed(() =>
     aria-label="Navigation principale"
     class="sm:hidden fixed bottom-0 inset-x-0 z-40 h-(--tabbar-height) pb-[env(safe-area-inset-bottom)] flex bg-gray-50 dark:bg-gray-950 border-t border-gray-200/70 dark:border-gray-800"
   >
-    <template v-for="tab in [concerts, library, null, stats, account]" :key="tab?.to ?? 'new'">
+    <template v-for="tab in [concerts, map, null, library, stats]" :key="tab?.to ?? 'new'">
       <RouterLink
         v-if="tab"
         :to="tab.to"

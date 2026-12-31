@@ -41,7 +41,8 @@ def to_output(kind: Kind, row) -> NameOutput:
         "attendees": lambda: ("", row.events),
     }[kind]()
     name = _full_name(row) if kind == "attendees" else row.name
-    return NameOutput(id=row.id, name=name, detail=detail, used=len(linked))
+    place = {field: getattr(row, field, None) for field in ("address", "latitude", "longitude")}
+    return NameOutput(id=row.id, name=name, detail=detail, used=len(linked), **place)
 
 
 def search(db: Session, kind: Kind, q: Optional[str], limit: int, user_id: int) -> list[NameOutput]:
@@ -69,17 +70,22 @@ def update(db: Session, kind: Kind, row_id: int, data: NamePatch, key: ApiKey) -
     before = to_output(kind, row)
     if data.year is not None and kind != "festivals":
         raise HTTPException(status_code=422, detail="year ne concerne que les festivals.")
+    place = data.model_dump(include={"address", "latitude", "longitude"}, exclude_unset=True)
+    if "address" in place and kind != "venues" or place and kind not in ("venues", "cities"):
+        raise HTTPException(status_code=422, detail="address ne concerne que les salles, latitude et longitude que les salles et les villes.")
     name = data.name or before.name
     after = f"{name} ({data.year})" if data.year else name
-    _log(db, key, f"{kind} n° {row_id} : « {_label(before)} » devient « {after} »")
+    changes = [] if place and not data.name else [f"« {_label(before)} » devient « {after} »"]
+    changes += [f"{field} : {value} (avant : {getattr(before, field)})" for field, value in place.items()]
+    _log(db, key, f"{kind} n° {row_id} : {', '.join(changes)}")
     if kind == "attendees":
         first, _, last = name.partition(" ")
         row = attendee.update(db, row_id, AttendeeCreate(firstname=first, lastname=last), user_id)
     else:
         body = {
             "artists": lambda: ArtistCreate(name=name, country_id=row.country_id),
-            "venues": lambda: VenueCreate(name=name, city_id=row.city_id),
-            "cities": lambda: CityCreate(name=name, country_id=row.country_id),
+            "venues": lambda: VenueCreate(name=name, city_id=row.city_id, **place),
+            "cities": lambda: CityCreate(name=name, country_id=row.country_id, **place),
             "countries": lambda: CountryCreate(name=name),
             "festivals": lambda: FestivalCreate(name=name, year=data.year or row.year),
         }[kind]()

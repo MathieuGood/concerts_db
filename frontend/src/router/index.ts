@@ -41,6 +41,7 @@ const router = createRouter({
     { path: '/countries',component: () => import('@/views/CountriesView.vue'),meta: { public: true } },
     { path: '/attendees',component: () => import('@/views/AttendeesView.vue'),meta: { requiresAuth: true } },
     { path: '/festivals',component: () => import('@/views/FestivalsView.vue'),meta: { public: true } },
+    { path: '/map',      component: () => import('@/views/MapView.vue'),      meta: { public: true } },
     { path: '/stats',    component: () => import('@/views/StatsView.vue'),    meta: { public: true } },
     { path: '/profile',  component: () => import('@/views/ProfileView.vue'),  meta: { requiresAuth: true } },
     { path: '/admin',    component: () => import('@/views/AdminView.vue'),    meta: { requiresAuth: true, adminOnly: true } },

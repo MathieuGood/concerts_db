@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 
 from crud.media import resume_processing
-from database.database import engine
+from database.database import add_missing_columns, engine
 from dev_seed import seed_if_requested
 from models.base import Base
 
@@ -14,6 +14,7 @@ from routes.root import router as root_router
 from routes.country import router as country_router
 from routes.city import router as city_router
 from routes.artist import router as artist_router
+from routes.geocode import router as geocode_router
 from routes.festival import router as festival_router
 from routes.attendee import router as attendee_router
 from routes.event import router as event_router
@@ -29,6 +30,7 @@ from routes.transfer import router as transfer_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
+    add_missing_columns(Base.metadata)
     seed_if_requested()
     resume_processing()
     yield
@@ -59,6 +61,8 @@ ERROR_TEXTS = {
     "date_parsing": "date invalide (AAAA-MM-JJ attendu)",
     "int_parsing": "nombre entier attendu",
     "json_invalid": "JSON invalide",
+    "float_parsing": "nombre attendu",
+    "float_type": "nombre attendu",
     "literal_error": "valeur inconnue",
 }
 
@@ -117,3 +121,4 @@ app.include_router(attendee_router)
 app.include_router(event_router)
 app.include_router(media_router)
 app.include_router(venue_router)
+app.include_router(geocode_router)
