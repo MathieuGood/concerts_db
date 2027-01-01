@@ -56,6 +56,11 @@ function isValid({ name, country, city }: Draft) {
     && (typeof city === 'string' || isInCountry(city!, country))
 }
 
+async function toDraft({ id }: Venue): Promise<Draft> {
+  const v = await venueService.getFresh(id)
+  return { name: v.name, country: v.city?.country ?? null, city: v.city ?? null, place: placeOf(v) }
+}
+
 async function save(draft: Draft, id: number | null) {
   const country = await resolveCountry(draft.country)
   if (!country || !draft.city) throw new Error('Indiquez le pays et la ville.')
@@ -77,7 +82,7 @@ async function save(draft: Draft, id: number | null) {
     :invalid="invalid"
     :prepare="loadPlaces"
     :empty-draft="(name: string): Draft => ({ name, country: null, city: null, place: { ...NO_PLACE } })"
-    :to-draft="(v: Venue): Draft => ({ name: v.name, country: v.city?.country ?? null, city: v.city ?? null, place: placeOf(v) })"
+    :to-draft="toDraft"
     :is-valid="isValid"
     :save="save"
     @saved="$emit('saved', $event)"

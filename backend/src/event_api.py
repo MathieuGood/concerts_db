@@ -46,6 +46,12 @@ def _words(name: str) -> str:
     return " ".join(re.findall(r"\w+", plain.casefold().replace("_", " ")))
 
 
+def contains(needle: str, name: str) -> bool:
+    """Search inside a name. A band called "!!!" has no words left: it is compared as it is."""
+    words = _words(needle)
+    return words in _words(name) if words else name_key(needle) in name_key(name)
+
+
 def _is_similar(a: str, b: str) -> bool:
     a, b = _words(a), _words(b)
     if not a or not b:
@@ -115,7 +121,7 @@ def search(
         q = q.filter(Event.event_date <= date_to)
 
     def has(needle: Optional[str], *names: str) -> bool:
-        return needle is None or any(_words(needle) in _words(n) for n in names)
+        return needle is None or any(contains(needle, n) for n in names)
 
     return [
         e
@@ -327,7 +333,11 @@ class _Saver:
         people = (
             self.db.query(Attendee).filter(Attendee.user_id == self.user_id).all() if data.attendees else []
         )
+        # Old imports left people without an owner: those already there must not be created again.
+        present = {name_key(_full_name(a)) for a in event.attendees}
         for name in data.attendees:
+            if name_key(name) in present:
+                continue
             person = self._attendee(name, people)
             if person is not None and person not in event.attendees:
                 event.attendees.append(person)

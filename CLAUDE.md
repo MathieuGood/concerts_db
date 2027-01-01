@@ -85,7 +85,7 @@ backend/
 │   ├── crud/                # one per entity; names.py = case-insensitive name comparison and duplicate check
 │   ├── routes/              # one per entity + auth, admin, transfer, root
 │   └── scripts/             # import_csv, export_csv, backup_db
-└── tests/                   # pytest: auth, entities, events, CSV, v1
+└── tests/                   # pytest: auth, entities, events, CSV, v1, media, places, races (requests at the same time)
 
 tools/media.py               # sends files, and backs up the originals (runs on the Mac)
 
@@ -129,7 +129,7 @@ Router guard in `router/index.ts`: `public` → allow; else require auth; `admin
 - **Passwords:** 72 bytes at most (bcrypt), otherwise 422. Emails are compared ignoring case.
 - **Read access:** GET on events + shared entities (artists/venues/cities/countries/festivals) is **public**; there an invalid token counts as a guest, so the app checks `/auth/me` once at startup. GET `/attendee/` requires auth and is user-scoped.
 - **Privacy:** event comments, concert comments and attendees are only returned to the event's owner and admins (others get `""` / `[]`). Stripping is done on the response object in `routes/event.py`. Setlists and `i_played` are public.
-- **Files:** private ones (tickets by default) are for the event's owner and admins. Visitors get the display copies, without metadata; the original of a photo, video or sound (GPS position included) is only given to who can edit the event. PDF and plain files are given as they are. `GET /files/…` has no auth, since an `<img>` or `<video>` cannot send the token: the random name is the secret, and making a file private renames it. Responses go through `crud.media.visible()`.
+- **Files:** private ones (tickets by default) are for the event's owner and admins. Visitors get the display copies, without metadata; the original of a photo, video or sound (GPS position included) is only given to who can edit the event. PDF and plain files are given as they are, except a photo, video or sound that could not be read (its name or first bytes show it): its original stays private too. `GET /files/…` has no auth, since an `<img>` or `<video>` cannot send the token: the random name is the secret, and making a file private renames it. Responses go through `crud.media.visible()`.
 - **Write access:** POST/PUT/DELETE require auth.
 - **Per-user scoping:** `events.user_id`, `attendees.user_id`.
   - Events are **visible to all** but only editable/deletable by owner or admin.
@@ -139,6 +139,7 @@ Router guard in `router/index.ts`: `public` → allow; else require auth; `admin
   - Added attendees must belong to the **event owner** (403 otherwise), also when an admin edits. Those already on the event may stay whoever owns them: old imports left rows without `user_id`. On an event without an owner, the admin adds their own people.
   - Concerts are scoped to the event being updated, to prevent hijacking.
   - Everything is validated before a single commit. Same date + venue + owner: 409.
+  - `PUT /event/{id}` replaces everything: the form reads the event again when editing starts and sends back its `version` (only given to who can edit). 412 if the event changed meanwhile; without `version`, no check.
 
 ### Frontend gating
 
@@ -234,7 +235,7 @@ Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`,
 - **Events:** the list stays mounted while an event is open in the dialog above it, which keeps search, filters and scroll. Search, filters and order live in the URL.
 - **Inline creation:** `ArtistSelectOrCreate` / `VenueSelectOrCreate` / `FestivalSelectOrCreate` wrap `EntityPicker`; people use `AttendeeMultiSelect`.
 - **Entity pages:** each view passes a config (data, columns, form) to `LibraryPage`: one responsive list with sortable headers, expandable rows, add/edit form (`useRowEditing`, one draft at a time).
-- **Files:** the original is kept byte for byte in `originals/` and never modified; what the app shows is made from it in `display/`: WebP (2000 px + a 480 px thumbnail), MP4 H.264 or M4A. The type is detected from the content. Images and PDF are converted at once, videos and sounds one at a time in a background thread (`status: processing`, resumed after a restart). Names never change, hence the one-year cache. The same routes serve the app and `/v1` (`routes/media.py`). Only `GET /event/{id}` returns `media`, not the list.
+- **Files:** the original is kept byte for byte in `originals/` and never modified; what the app shows is made from it in `display/`: WebP (2000 px + a 480 px thumbnail), MP4 H.264 or M4A. The type is detected from the content. Images and PDF are converted at once, videos and sounds one at a time in a background thread (`status: processing`, resumed after a restart). Names never change, hence the one-year cache. State changes of a file are made under `_state_lock` (`crud/media.py`, one server process), after reading the row again; PDFium is never used by two threads at once. The same routes serve the app and `/v1` (`routes/media.py`). Only `GET /event/{id}` returns `media`, not the list.
 - **Map:** MapLibre with the free OpenFreeMap tiles (no key), loaded only by `/map` and the place form (`utils/map.ts`). Bubbles are native clusters of one point per venue. `PlaceField` finds an address through `GET /geocode` (session), which asks Nominatim from the server: one request per second, never at each key press.
 - **Feedback:** `useNotify` for toasts, `useAsk` for confirmations. A failed save keeps the form open. In the event form, missing fields are shown inline (`FieldError`), and an open inline creation form blocks saving (`useNestedForms`).
 - **Touch sizes:** the Tailwind variant `touch:` (narrow screen or coarse pointer) gives controls their 44px, see `styles.css`.
@@ -261,7 +262,7 @@ event_date,event_name,venue,city,country,festival,artists,concert_comments,setli
 ## Known gaps
 
 - The CSV has neither addresses nor positions: a database rebuilt from it (dev seed included) loses them.
-- Backups stay on the VPS: no email/NAS delivery, no rotation. `/data/media` is not in them: run `python3 tools/media.py pull DIRECTORY` to copy the missing originals to this computer (checked by SHA-256).
+- Backups stay on the VPS: no email/NAS delivery, no rotation. `/data/media` is not in them: run `python3 tools/media.py pull DIRECTORY` to copy the missing originals to this computer (checked by SHA-256). It only copies the files of the key's owner.
 - No database migrations beyond new nullable columns.
 
 ---

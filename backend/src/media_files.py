@@ -8,10 +8,13 @@ The metadata of a phone photo or video says where it was taken. It stays in the 
 the owner can read; the display copies do not have it. They can always be made again from the original.
 """
 import hashlib
+import mimetypes
+import os
 import re
 import secrets
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -91,17 +94,12 @@ def sha256(original_token: str) -> str:
 
 
 # ── Names ─────────────────────────────────────────────────────────────────────
-def _move(old: Path, new: Path) -> None:
-    if old.exists():
-        old.rename(new)
-
-
-def rename(token: str, original_token: str) -> tuple[str, str]:
-    """Give the files new names, so that the links given so far stop working."""
+def add_names(token: str, original_token: str) -> tuple[str, str]:
+    """Give the files a second name. Removing the first one makes the links given so far stop working."""
     token_2, original_token_2 = new_token(), new_token()
-    _move(original_path(original_token), original_path(original_token_2))
+    os.link(original_path(original_token), original_path(original_token_2))
     for path in display_path("").glob(f"{token}*"):
-        _move(path, path.with_name(path.name.replace(token, token_2)))
+        os.link(path, path.with_name(path.name.replace(token, token_2)))
     return token_2, original_token_2
 
 
@@ -111,6 +109,28 @@ def remove(tokens: list[tuple[str, str]]) -> None:
         original_path(original_token).unlink(missing_ok=True)
         for path in display_path("").glob(f"{token}*"):
             path.unlink(missing_ok=True)
+
+
+# ── Recognising what could not be read ────────────────────────────────────────
+MEDIA_EXTENSIONS = (".heic", ".heif", ".avif", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".orf", ".rw2", ".insp", ".insv")
+MEDIA_STARTS = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF", b"II*\0", b"MM\0*", b"\x1a\x45\xdf\xa3", b"ID3", b"OggS", b"fLaC")
+
+
+def looks_like_media(original_token: str, filename: str) -> bool:
+    """An image, video or sound, going by its name or its first bytes, even damaged."""
+    guess = mimetypes.guess_type(filename)[0] or ""
+    if guess.startswith(("image/", "video/", "audio/")) or filename.lower().endswith(MEDIA_EXTENSIONS):
+        return True
+    path = original_path(original_token)
+    if not path.is_file():
+        return False
+    with path.open("rb") as f:
+        start = f.read(12)
+    return start.startswith(MEDIA_STARTS) or start[4:8] == b"ftyp"
+
+
+# PDFium crashes the whole server when used by two threads at once.
+_pdf_lock = threading.Lock()
 
 
 # ── Display copies ────────────────────────────────────────────────────────────
@@ -149,7 +169,7 @@ def _pdf(path: Path, token: str) -> Optional[Display]:
     if not is_pdf(path):
         return None
     try:
-        with pypdfium2.PdfDocument(path) as document:
+        with _pdf_lock, pypdfium2.PdfDocument(path) as document:
             page = document[0]
             scale = min(FULL / max(page.get_size()), 4)
             width, height = _save_images(page.render(scale=scale).to_pil(), token)
@@ -166,7 +186,7 @@ def _ffmpeg(*args) -> subprocess.CompletedProcess:
 
 
 def _duration(text: str) -> Optional[float]:
-    found = re.search(r"Duration: (\d+):(\d+):([\d.]+)", text)
+    found = re.search(r"^\s*Duration: (\d+):(\d+):([\d.]+)", text, re.MULTILINE)
     return int(found[1]) * 3600 + int(found[2]) * 60 + float(found[3]) if found else None
 
 
@@ -175,8 +195,10 @@ def _av(path: Path, token: str) -> Optional[Display]:
     source = [*FFMPEG_INPUT, "-i", path]
     info = _ffmpeg(*source).stderr
     # A cover picture inside a music file is announced as a video stream.
-    video = next((line for line in info.splitlines() if "Video:" in line and "attached pic" not in line), None)
-    if not video and "Audio:" not in info:
+    # Only the lines about the streams: a title can contain "Video:" too.
+    streams = [line for line in info.splitlines() if re.match(r"\s*Stream #", line)]
+    video = next((line for line in streams if " Video: " in line and "attached pic" not in line), None)
+    if not video and not any(" Audio: " in line for line in streams):
         return None
 
     kind, extension = ("video", "mp4") if video else ("audio", "m4a")

@@ -48,6 +48,12 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     )
 
 
+@app.exception_handler(OverflowError)
+async def overflow_handler(request: Request, exc: OverflowError):
+    """A number too large for SQLite: nothing has such an id."""
+    return JSONResponse(status_code=404, content={"success": False, "data": None, "message": "Introuvable."})
+
+
 # Fields people type in the app; the others keep their technical name.
 FIELD_LABELS = {
     "name": "nom", "firstname": "prénom", "lastname": "nom", "year": "année", "email": "e-mail",

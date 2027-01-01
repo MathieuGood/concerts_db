@@ -19,6 +19,8 @@ class EventCreate(EventBase):
     festival_id: Optional[int] = None
     attendees_ids: Optional[List[int]] = []
     concerts: List[ConcertCreate] = []
+    # The version that was edited: refused if the event has changed since. Left out: no check.
+    version: Optional[str] = None
 
 
 class EventResponse(EventBase):
@@ -31,6 +33,7 @@ class EventResponse(EventBase):
     concerts: Optional[List[ConcertResponse]] = None
     attendees: Optional[List[AttendeeResponse]] = None
     media: List[MediaResponse] = []  # filled by the route, which knows who asks
+    version: Optional[str] = None  # the same, and only for those who can edit
 
     model_config = ConfigDict(from_attributes=True)
 

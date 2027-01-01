@@ -18,6 +18,8 @@ export interface Event {
   attendees?: Attendee[]
   /** Only when a single event is loaded, not in the list */
   media?: Media[]
+  /** Same, and only for those who can edit it */
+  version?: string | null
 }
 
 export interface ConcertFormData {

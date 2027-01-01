@@ -20,7 +20,7 @@ import { venueService } from '@/services/venueService'
 import { festivalService } from '@/services/festivalService'
 import { artistService } from '@/services/artistService'
 import { attendeeService } from '@/services/attendeeService'
-import { useAsk } from '@/composables/useAsk'
+import { DISCARD, useAsk } from '@/composables/useAsk'
 import { useAuth } from '@/composables/useAuth'
 import { provideNestedForms } from '@/composables/useNestedForms'
 import { useGoBack } from '@/composables/useGoBack'
@@ -30,6 +30,7 @@ import type { Festival } from '@/models/Festival'
 import type { Artist } from '@/models/Artist'
 import type { Attendee } from '@/models/Attendee'
 import type { ConcertFormData, Event } from '@/models/Event'
+import type { MediaPending } from '@/models/Media'
 
 /** Content of the event dialog. `eventId` is null for a new event. */
 const props = defineProps<{
@@ -100,6 +101,7 @@ function serialize(): string {
 }
 let pristine = serialize()
 let finished = false // created or deleted: nothing left to lose
+const mediaPending = ref<MediaPending>(null)
 const hasChanges = () =>
   isEditMode.value && !finished && (nestedForms.open.value.size > 0 || serialize() !== pristine)
 
@@ -150,7 +152,7 @@ async function load() {
   loadError.value = ''
   try {
     if (props.eventId !== null) {
-      eventData.value = await eventService.getOne(props.eventId)
+      eventData.value = await (route.query.edit ? eventService.getFresh : eventService.getOne)(props.eventId)
       if (route.query.edit && !canEdit.value) leaveEditMode()
     }
     if (isEditMode.value) await loadReferences()
@@ -178,8 +180,11 @@ let isOpen = true
 onUnmounted(() => { isOpen = false })
 
 async function startEdit() {
+  if (props.eventId === null) return
   opening.value = true
   try {
+    // Saving replaces everything: start from what is on the server now, not from the copy on screen.
+    eventData.value = await eventService.getFresh(props.eventId)
     await loadReferences()
     if (!isOpen) return
     resetForm()
@@ -204,6 +209,7 @@ watch(isEditMode, (editing) => {
 let question: AbortController | null = null
 async function askHere(options: Parameters<typeof ask>[0]) {
   const current = (question = new AbortController())
+  options.signal?.addEventListener('abort', () => current.abort())
   const accepted = await ask({ ...options, signal: current.signal })
   if (question === current) question = null
   return accepted
@@ -222,14 +228,16 @@ async function confirmDiscard(): Promise<boolean> {
     await undone
     return false
   }
-  if (!hasChanges()) return true
-  return askHere({
-    header: 'Abandonner les modifications ?',
-    message: 'Vos modifications ne sont pas enregistrées.',
-    acceptLabel: 'Abandonner',
-    rejectLabel: 'Continuer la saisie',
-    danger: true,
-  })
+  if (mediaPending.value === 'upload') {
+    return askHere({
+      header: 'Interrompre l’envoi ?',
+      message: 'Les fichiers déjà envoyés sont gardés, les autres ne seront pas ajoutés.',
+      acceptLabel: 'Interrompre',
+      rejectLabel: 'Continuer l’envoi',
+      danger: true,
+    })
+  }
+  return !(hasChanges() || mediaPending.value) || askHere(DISCARD)
 }
 
 // Every way out goes through the router: cancel, close, browser back.
@@ -240,7 +248,7 @@ onBeforeRouteUpdate((to, from) => {
 })
 
 function onBeforeUnload(e: BeforeUnloadEvent) {
-  if (hasChanges()) e.preventDefault()
+  if (hasChanges() || mediaPending.value) e.preventDefault()
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -309,17 +317,29 @@ async function save() {
       if (isOpen) goBack()
       else await props.refreshList()
     } else {
-      eventData.value = await eventService.update(props.eventId, payload)
+      eventData.value = await eventService.update(props.eventId, { ...payload, version: eventData.value?.version ?? undefined })
       pristine = serialize()
       notify.success('Concert enregistré')
       if (isOpen) await leaveEditMode()
       else await props.refreshList()
     }
   } catch (e: unknown) {
-    notify.error('Enregistrement impossible', e)
+    if (e instanceof ApiError && e.status === 412 && isOpen) await onChangedElsewhere()
+    else notify.error('Enregistrement impossible', e)
   } finally {
     saving.value = false
   }
+}
+
+async function onChangedElsewhere() {
+  const accepted = await askHere({
+    header: 'Ce concert a été modifié ailleurs',
+    message: 'Rien n’a été enregistré, pour ne pas effacer ces modifications. Charger la dernière version remplacera votre saisie.',
+    acceptLabel: 'Charger la dernière version',
+    rejectLabel: 'Garder ma saisie',
+    danger: true,
+  })
+  if (accepted && isOpen) await load()
 }
 
 async function deleteEvent() {
@@ -382,9 +402,11 @@ async function deleteEvent() {
     <EventDetails
       v-else-if="!isEditMode && eventData"
       :event="eventData"
+      v-model:media-pending="mediaPending"
       :editable="canEdit"
+      :ask="askHere"
       class="px-5 sm:px-8 pt-3 pb-10"
-      @media-change="patchEvent(() => ({ media: $event }))"
+      @media-change="patchEvent((e) => ({ media: $event(e.media ?? []) }))"
     />
 
     <template v-else>

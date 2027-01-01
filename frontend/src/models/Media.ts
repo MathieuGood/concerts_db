@@ -21,6 +21,9 @@ export interface Media {
   size: number | null
 }
 
+/** What leaving the page would lose */
+export type MediaPending = 'upload' | 'edit' | null
+
 export const MEDIA_KINDS: { value: MediaKind; label: string }[] = [
   { value: 'poster', label: 'Affiche' },
   { value: 'photo', label: 'Photo' },

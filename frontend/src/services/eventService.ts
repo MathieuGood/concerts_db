@@ -8,6 +8,8 @@ export interface EventPayload {
   venue_id: number
   festival_id?: number
   attendees_ids: number[]
+  /** The version that was edited: the server refuses to overwrite a newer one */
+  version?: string
   concerts: {
     id?: number
     artist_id: number
@@ -55,6 +57,8 @@ export function buildPayload(
 export const eventService = {
   getAll: () => api.get<Event[]>('/event/'),
   getOne: (id: number) => api.get<Event>(`/event/${id}`),
+  /** Without the cache: what an edit must start from */
+  getFresh: (id: number) => api.fresh<Event>(`/event/${id}`),
   create: (payload: EventPayload) => api.post<Event>('/event/', payload),
   update: (id: number, payload: EventPayload) => api.put<Event>(`/event/${id}`, payload),
   delete: (id: number) => api.delete(`/event/${id}`),

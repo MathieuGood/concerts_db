@@ -1,23 +1,29 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, useId, watch } from 'vue'
+import { computed, onUnmounted, ref, useId, watch, watchEffect } from 'vue'
 import Button from 'primevue/button'
 import Checkbox from 'primevue/checkbox'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
-import { useAsk } from '@/composables/useAsk'
+import { DISCARD, type Ask } from '@/composables/useAsk'
 import { useNotify } from '@/composables/useNotify'
-import { MEDIA_ICONS, MEDIA_KINDS, mediaLabel, type Media, type MediaKind } from '@/models/Media'
+import { MEDIA_ICONS, MEDIA_KINDS, mediaLabel, type Media, type MediaKind, type MediaPending } from '@/models/Media'
 import { mediaService } from '@/services/mediaService'
 import { formatDuration, formatSize } from '@/utils/format'
 
-const props = defineProps<{ eventId: number; media: Media[]; editable: boolean }>()
-/** Changes are saved at once: the parent only has to show them. */
-const emit = defineEmits<{ change: [media: Media[]] }>()
+const props = defineProps<{ eventId: number; media: Media[]; editable: boolean; ask: Ask }>()
+/** Changes are saved at once: the parent only has to apply them to what it shows. */
+const emit = defineEmits<{ change: [change: (media: Media[]) => Media[]] }>()
+const pending = defineModel<MediaPending>('pending', { default: null })
 
-const ask = useAsk()
 const notify = useNotify()
 const uid = useId()
+
+let changes = 0
+function change(apply: (media: Media[]) => Media[]) {
+  changes++
+  emit('change', apply)
+}
 
 // ── Adding ────────────────────────────────────────────────────────────────────
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -36,7 +42,6 @@ function onFiles(e: Event) {
 
 async function send() {
   const controller = (sending.value = new AbortController())
-  let media = props.media
   try {
     while (chosen.value.length) {
       progress.value = 0
@@ -44,8 +49,7 @@ async function send() {
         props.eventId, chosen.value[0]!, kind.value, (done) => { progress.value = done }, controller.signal,
       )
       chosen.value = chosen.value.slice(1)
-      media = [...media.filter((m) => m.id !== added.id), added]
-      emit('change', media)
+      change((media) => [...media.filter((m) => m.id !== added.id), added])
     }
   } catch (e) {
     if (controller.signal.aborted) chosen.value = []
@@ -55,16 +59,15 @@ async function send() {
   }
 }
 
-function onBeforeUnload(e: BeforeUnloadEvent) {
-  if (sending.value) e.preventDefault()
-}
-window.addEventListener('beforeunload', onBeforeUnload)
-
 // The server makes a playable copy of videos and sounds, which can take minutes.
 let timer: ReturnType<typeof setTimeout> | undefined
 async function follow() {
+  const before = changes
   try {
-    emit('change', await mediaService.list(props.eventId))
+    const media = await mediaService.list(props.eventId)
+    // Something was added, corrected or deleted meanwhile: this list may be older.
+    if (before === changes) emit('change', () => media)
+    else timer = setTimeout(follow, 1000)
   } catch {
     timer = setTimeout(follow, 10_000)
   }
@@ -80,8 +83,12 @@ const index = computed(() => props.media.findIndex((m) => m.id === openId.value)
 const current = computed(() => props.media[index.value])
 const visible = computed({
   get: () => !!current.value,
-  set: (open) => { if (!open) openId.value = null },
+  set: (open) => { if (!open) close() },
 })
+async function close() {
+  if (question) return
+  if (!hasChanges.value || (await askHere(DISCARD))) openId.value = null
+}
 function move(step: number) {
   const { length } = props.media
   if (length > 1 && !hasChanges.value) openId.value = props.media[(index.value + step + length) % length]!.id
@@ -90,12 +97,18 @@ function move(step: number) {
 // Escape closes one layer at a time. PrimeVue dialogs all listen on the document, so the event dialog
 // behind would close too: the key is caught before it gets there.
 let question: AbortController | null = null
+async function askHere(options: Parameters<Ask>[0]) {
+  question = new AbortController()
+  const accepted = await props.ask({ ...options, signal: question.signal })
+  question = null
+  return accepted
+}
 const isIn = (e: KeyboardEvent, selector: string) => e.target instanceof Element && !!e.target.closest(selector)
 function onKeyDown(e: KeyboardEvent) {
   if (e.key === 'Escape' && !isIn(e, '[aria-expanded=true]')) {
     e.stopImmediatePropagation()
     if (question) question.abort()
-    else openId.value = null
+    else close()
   } else if (!question && !isIn(e, 'input, [role=combobox], video, audio')) {
     if (e.key === 'ArrowLeft') move(-1)
     if (e.key === 'ArrowRight') move(1)
@@ -108,8 +121,9 @@ watch(visible, (open) => {
 
 onUnmounted(() => {
   clearTimeout(timer)
+  sending.value?.abort()
+  pending.value = null
   window.removeEventListener('keydown', onKeyDown, true)
-  window.removeEventListener('beforeunload', onBeforeUnload)
 })
 
 const draft = ref({ kind: 'photo' as MediaKind, caption: '', is_private: false })
@@ -124,6 +138,12 @@ const hasChanges = computed(() => {
   return props.editable && !!m && (d.kind !== m.kind || d.caption.trim() !== m.caption || d.is_private !== m.is_private)
 })
 
+watchEffect(() => { pending.value = sending.value ? 'upload' : hasChanges.value ? 'edit' : null })
+/** As when adding: a ticket is private unless told otherwise. */
+function onKindChosen(value: MediaKind) {
+  if (value === 'ticket') draft.value.is_private = true
+}
+
 const busy = ref(false)
 async function save() {
   if (!current.value || !hasChanges.value) return
@@ -131,7 +151,7 @@ async function save() {
   try {
     const saved = await mediaService.update(current.value.id, draft.value)
     draft.value.caption = saved.caption
-    emit('change', props.media.map((m) => (m.id === saved.id ? saved : m)))
+    change((media) => media.map((m) => (m.id === saved.id ? saved : m)))
     notify.success('Fichier enregistré')
   } catch (e) {
     notify.error('Enregistrement impossible', e)
@@ -143,21 +163,18 @@ async function save() {
 async function remove() {
   const target = current.value
   if (!target) return
-  question = new AbortController()
-  const accepted = await ask({
-    signal: question.signal,
+  const accepted = await askHere({
     header: 'Supprimer ce fichier ?',
     message: 'L’original sera supprimé aussi. Cette action est définitive.',
     acceptLabel: 'Supprimer',
     danger: true,
   })
-  question = null
   if (!accepted) return
   busy.value = true
   try {
     await mediaService.delete(target.id)
     openId.value = null
-    emit('change', props.media.filter((m) => m.id !== target.id))
+    change((media) => media.filter((m) => m.id !== target.id))
     notify.success('Fichier supprimé')
   } catch (e) {
     notify.error('Suppression impossible', e)
@@ -305,7 +322,7 @@ async function remove() {
         </div>
 
         <form v-if="editable" class="grid gap-3 border-t border-gray-100 dark:border-gray-800 pt-4 sm:grid-cols-[10rem_1fr]" @submit.prevent="save">
-          <Select v-model="draft.kind" :options="MEDIA_KINDS" option-label="label" option-value="value" aria-label="Type" fluid />
+          <Select v-model="draft.kind" :options="MEDIA_KINDS" option-label="label" option-value="value" aria-label="Type" fluid @update:model-value="onKindChosen" />
           <InputText v-model="draft.caption" placeholder="Légende" aria-label="Légende" autocomplete="off" fluid />
           <label class="flex items-center gap-2 text-sm sm:col-span-2 touch:min-h-11">
             <Checkbox v-model="draft.is_private" binary /> Visible seulement par moi

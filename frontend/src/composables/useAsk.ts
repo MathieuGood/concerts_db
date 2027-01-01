@@ -1,6 +1,6 @@
 import { useConfirm } from 'primevue/useconfirm'
 
-interface Question {
+export interface Question {
   header: string
   message: string
   acceptLabel: string
@@ -10,8 +10,18 @@ interface Question {
   signal?: AbortSignal
 }
 
+export const DISCARD: Question = {
+  header: 'Abandonner les modifications ?',
+  message: 'Vos modifications ne sont pas enregistrées.',
+  acceptLabel: 'Abandonner',
+  rejectLabel: 'Continuer la saisie',
+  danger: true,
+}
+
+export type Ask = (question: Question) => Promise<boolean>
+
 /** Promise version of the PrimeVue ConfirmDialog: resolves to true when accepted. */
-export function useAsk() {
+export function useAsk(): Ask {
   const confirm = useConfirm()
   return ({ header, message, acceptLabel, rejectLabel = 'Annuler', danger = false, signal }: Question) =>
     new Promise<boolean>((resolve) => {

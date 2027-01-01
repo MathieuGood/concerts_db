@@ -90,7 +90,10 @@ const config: LibraryConfig<Row, Draft> = {
     stats.value = groupEvents(events, (event) => [event.venue_id])
   },
   emptyDraft: () => ({ name: '', country: null, city: null, place: { ...NO_PLACE } }),
-  toDraft: (row) => ({ name: row.name, country: row.city?.country ?? null, city: row.city, place: { ...row.place } }),
+  async toDraft({ id }) {
+    const venue = await venueService.getFresh(id)
+    return { name: venue.name, country: venue.city?.country ?? null, city: venue.city ?? null, place: placeOf(venue) }
+  },
   isValid: ({ name, country, city }) =>
     name.trim() !== '' && isFilled(country) && isFilled(city)
     && (typeof city === 'string' || isInCountry(city!, country)),
