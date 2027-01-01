@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from auth.dependencies import get_current_user, get_optional_user
 from crud import media as media_crud
-from crud.event import can_access, create, delete, get, get_all, update
+from crud.event import can_access, create, delete, get, get_all, update, version_of
 from database.database import get_db
 from models.event import Event
 from models.user import User
@@ -25,6 +25,7 @@ def _visible(event: Event, schema: type[BaseModel], user: Optional[User]) -> Bas
     full = can_access(event, user)
     if isinstance(response, EventResponse):
         response.media = media_crud.visible(event, full)
+        response.version = version_of(event) if full else None
     if not full:
         response.comments = ""
         response.attendees = []

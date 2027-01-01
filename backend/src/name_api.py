@@ -8,7 +8,8 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from crud import artist, attendee, city, country, festival, venue
-from event_api import _full_name, _words
+from crud.names import name_key
+from event_api import _full_name, _words, contains
 from models.api_key import ApiKey, ApiLog
 from schemas.artist import ArtistCreate
 from schemas.attendee import AttendeeCreate
@@ -51,7 +52,7 @@ def search(db: Session, kind: Kind, q: Optional[str], limit: int, user_id: int) 
     def name(row) -> str:
         return _full_name(row) if kind == "attendees" else row.name
 
-    found = [r for r in rows if not q or _words(q) in _words(name(r))]
+    found = [r for r in rows if not q or contains(q, name(r))]
     return [to_output(kind, r) for r in sorted(found, key=lambda r: _words(name(r)))[:limit]]
 
 
@@ -62,6 +63,17 @@ def _label(output: NameOutput) -> str:
 def _log(db: Session, key: ApiKey, changes: str):
     # Committed with the change itself. 0: not about one event.
     db.add(ApiLog(key_name=key.name, user_id=key.user_id, event_id=0, changes=changes))
+
+
+def _split(name: str, person) -> tuple[str, str]:
+    """First and last names out of a full one. The half that did not change shows where to cut."""
+    words = name.split()
+    for n in range(1, len(words)):
+        first, last = " ".join(words[:n]), " ".join(words[n:])
+        if name_key(first) == name_key(person.firstname) or name_key(last) == name_key(person.lastname):
+            return first, last
+    first, _, last = name.partition(" ")
+    return first, last
 
 
 def update(db: Session, kind: Kind, row_id: int, data: NamePatch, key: ApiKey) -> NameOutput:
@@ -79,7 +91,7 @@ def update(db: Session, kind: Kind, row_id: int, data: NamePatch, key: ApiKey) -
     changes += [f"{field} : {value} (avant : {getattr(before, field)})" for field, value in place.items()]
     _log(db, key, f"{kind} n° {row_id} : {', '.join(changes)}")
     if kind == "attendees":
-        first, _, last = name.partition(" ")
+        first, last = _split(name, row)
         row = attendee.update(db, row_id, AttendeeCreate(firstname=first, lastname=last), user_id)
     else:
         body = {

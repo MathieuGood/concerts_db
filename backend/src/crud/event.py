@@ -1,3 +1,4 @@
+import hashlib
 from datetime import date
 from typing import Iterable, List, Optional
 
@@ -70,6 +71,16 @@ def can_access(event: Event, user: Optional[User]) -> bool:
     return user is not None and (user.is_admin or event.user_id == user.id)
 
 
+def version_of(event: Event) -> str:
+    """Changes with everything the edit form sends back, and nothing else."""
+    content = (
+        event.name, event.event_date, event.comments, event.venue_id, event.festival_id,
+        sorted(a.id for a in event.attendees),
+        [(c.id, c.artist_id, c.comments, c.setlist, c.i_played) for c in sorted(event.concerts, key=lambda c: c.id)],
+    )
+    return hashlib.sha256(repr(content).encode()).hexdigest()[:16]
+
+
 def _load_attendees(
     db: Session, event: EventCreate, owner_id: int, linked: Iterable[Attendee] = ()
 ) -> List[Attendee]:
@@ -138,6 +149,8 @@ def create(db: Session, event: EventCreate, user_id: int) -> Event:
 
 def update(db: Session, event_id: int, event: EventCreate, user: User) -> Event:
     updated_event = get_editable(db, event_id, user)
+    if event.version is not None and event.version != version_of(updated_event):
+        raise HTTPException(status_code=412, detail="Ce concert a été modifié ailleurs entre-temps.")
     # An event without an owner can only be edited by an admin, who then adds their own people.
     owner_id = user.id if updated_event.user_id is None else updated_event.user_id
     attendees = _load_attendees(db, event, owner_id, updated_event.attendees)

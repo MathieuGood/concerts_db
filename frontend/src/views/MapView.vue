@@ -70,8 +70,8 @@ function stop() {
 }
 function togglePlay() {
   if (playedYear.value !== null) return stop()
-  close()
-  if (chosenYear.value) setQuery({ annee: undefined })
+  selection.value = null
+  setQuery({ annee: undefined, salle: undefined })
   playedYear.value = years.value[0]!.year
   timer = setInterval(() => {
     if (playedYear.value! >= years.value[years.value.length - 1]!.year) stop()
@@ -80,8 +80,9 @@ function togglePlay() {
 }
 function toggleYear(year: number) {
   stop()
-  close()
-  setQuery({ annee: chosenYear.value === year ? undefined : String(year) })
+  // One change of the URL: a second one right after would bring back what the first removed.
+  selection.value = null
+  setQuery({ annee: chosenYear.value === year ? undefined : String(year), salle: undefined })
 }
 
 const isShown = (year: number) =>
@@ -98,6 +99,11 @@ const summary = computed(() => {
 const container = ref<HTMLElement | null>(null)
 let map: MapLibre | undefined
 let isReady = false
+const noBackground = ref(false)
+function reloadBackground() {
+  noBackground.value = false
+  map?.setStyle(mapStyle(isDark.value), { diff: false })
+}
 
 /** One point per venue, with its number of concerts. */
 const points = computed<FeatureCollection<Point>>(() => {
@@ -207,7 +213,7 @@ const AREAS: { label: string; bounds: LngLatBoundsLike }[] = [
   { label: 'États-Unis', bounds: [[-88.5, 39], [-70, 44]] },
 ]
 function goTo(bounds: LngLatBoundsLike, withList = false) {
-  map!.fitBounds(bounds, { padding: padding(withList), maxZoom: 15 })
+  map?.fitBounds(bounds, { padding: padding(withList), maxZoom: 15 })
 }
 
 onMounted(load)
@@ -225,7 +231,9 @@ async function load() {
   if (!container.value) return
   map = createMap(container.value, isDark.value, lastCamera ?? { bounds: AREAS[0]!.bounds, fitBoundsOptions: { padding: padding(false) } })
   // Also after a change of theme, which starts from an empty style.
-  map.on('style.load', addLayers)
+  map.on('style.load', () => { noBackground.value = false; addLayers() })
+  // Tiles can fail one by one without harm; without the style nothing is drawn.
+  map.on('error', () => { if (!isReady) noBackground.value = true })
   map.on('moveend', () => {
     const { lng, lat } = map!.getCenter()
     lastCamera = { center: [lng, lat], zoom: map!.getZoom() }
@@ -278,12 +286,21 @@ async function onClick(e: { point: { x: number; y: number } }) {
   open(leaves.map((leaf) => leaf.properties!.id))
 }
 
+/** The place given in the URL is the only one that stays there. */
+function forgetUrlPlace() {
+  if (route.query.salle) setQuery({ salle: undefined })
+}
 function open(venueIds: number[]) {
   selection.value = { venueIds: new Set(venueIds) }
+  forgetUrlPlace()
+}
+function openMissing() {
+  selection.value = 'missing'
+  forgetUrlPlace()
 }
 function close() {
   selection.value = null
-  if (route.query.salle) setQuery({ salle: undefined })
+  forgetUrlPlace()
 }
 function zoomToList() {
   goTo(boundsOf(listedVenues.value.map(pointOf).filter((p) => p !== null)), true)
@@ -295,7 +312,7 @@ function openFromUrl() {
   const venue = events.value.find((e) => e.venue_id === id)?.venue
   const at = pointOf(venue)
   if (!venue || !at) return
-  open([id])
+  selection.value = { venueIds: new Set([id]) }
   const { top, right, bottom, left } = padding(true)
   map!.easeTo({ center: at, zoom: hasPosition(venue) ? 15 : 11, offset: [(left - right) / 2, (top - bottom) / 2], duration: 0 })
 }
@@ -305,12 +322,16 @@ function openFromUrl() {
   <LoadError v-if="status === 'error'" :message="error" @retry="load" />
   <div v-else class="concert-map fixed inset-x-0 top-(--header-height) bottom-(--tabbar-height) isolate" @keydown.esc="close">
     <div ref="container" class="absolute! inset-0 bg-gray-100 dark:bg-gray-900" />
+    <div v-if="noBackground" role="alert" class="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+      <p class="font-medium">Le fond de carte ne répond pas</p>
+      <Button label="Réessayer" size="small" @click="reloadBackground" />
+    </div>
 
     <div class="pointer-events-none absolute inset-x-3 top-3 flex flex-wrap items-start justify-between gap-2 *:pointer-events-auto">
       <div class="rounded-xl bg-white px-3 py-2 shadow-sm dark:bg-gray-900">
         <h1 class="sr-only">Carte des concerts</h1>
         <p class="text-sm font-medium tabular-nums" role="status">{{ status === 'loading' ? 'Chargement…' : summary }}</p>
-        <button v-if="missing.length" type="button" class="cursor-pointer text-sm text-primary touch:min-h-11" @click="selection = 'missing'">
+        <button v-if="missing.length" type="button" class="cursor-pointer text-sm text-primary touch:min-h-11" @click="openMissing">
           {{ plural(missing.length, 'concert') }} sans position
         </button>
       </div>

@@ -6,7 +6,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import quote
 
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 import media_files
@@ -20,13 +20,21 @@ ABANDONED_AFTER = timedelta(days=2)
 # One conversion at a time: they use a lot of processor, on a server shared with other sites.
 _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="media")
 _append_lock = threading.Lock()
+# Held while the state of a file changes (received, converted, renamed, deleted). The same request can arrive
+# twice at once: a phone that lost the answer sends it again while the first one is still running.
+_state_lock = threading.Lock()
 
 
 # ── Reading ───────────────────────────────────────────────────────────────────
+def _may_tell_where(media: Media) -> bool:
+    """A photo, video or sound that could not be read: its metadata may still hold a position."""
+    return media.kind in ("photo", "video") or media_files.looks_like_media(media.original_token, media.filename)
+
+
 def to_response(media: Media, full: bool) -> MediaResponse:
     """`full`: for someone who can edit the event."""
     ready = media.status == "ready"
-    show_original = ready and (full or media.type in ("pdf", "file"))
+    show_original = ready and (full or media.type == "pdf" or (media.type == "file" and not _may_tell_where(media)))
     return MediaResponse(
         id=media.id, kind=media.kind, caption=media.caption, is_private=media.is_private,
         type=media.type, status=media.status,
@@ -55,6 +63,14 @@ def get(db: Session, media_id: int) -> Media:
     if not media:
         raise HTTPException(status_code=404, detail=f"Fichier {media_id} introuvable.")
     return media
+
+
+def _reload(db: Session, media: Media) -> None:
+    """Read again what another request may have changed. Call it with the lock held."""
+    try:
+        db.refresh(media)
+    except InvalidRequestError:
+        raise HTTPException(status_code=404, detail="Ce fichier vient d'être supprimé.")
 
 
 def tokens(event: Event) -> list[tuple[str, str]]:
@@ -100,19 +116,26 @@ def complete(db: Session, media: Media) -> tuple[Media, bool]:
     received = media_files.received(media.original_token)
     if received != media.size:
         raise HTTPException(status_code=409, detail=f"Fichier incomplet : {received} octets sur {media.size}.")
-    sha256 = media_files.sha256(media.original_token)
-    event_id = media.event_id
-    same = db.query(Media).filter(Media.event_id == event_id, Media.sha256 == sha256).first()
-    if same:
-        delete(db, media)
-        return same, False
-    media.sha256 = sha256
-    media.status = "processing"
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=409, detail="Ce fichier vient d'être ajouté.")
+    sha256 = media_files.sha256(media.original_token)  # can take a while: not under the lock
+    with _state_lock:
+        _reload(db, media)
+        if media.status != "uploading":
+            return media, False
+        same = (
+            db.query(Media)
+            .filter(Media.event_id == media.event_id, Media.sha256 == sha256, Media.id != media.id)
+            .first()
+        )
+        if same:
+            _delete(db, media)
+            return same, False
+        media.sha256 = sha256
+        media.status = "processing"
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Ce fichier vient d'être ajouté.")
     if media_files.is_slow(media.original_token):
         _worker.submit(_process, media.id)
     else:
@@ -135,14 +158,16 @@ def _process(media_id: int) -> None:
         except Exception as e:
             print(f"media {media_id}: {e!r}")
             made = media_files.Display()
-        media = db.get(Media, media_id)
-        if not media:
-            media_files.remove([(token, original_token)])
-            return
-        for field, value in vars(made).items():
-            setattr(media, field, value)
-        media.status = "ready"
-        db.commit()
+        with _state_lock:
+            media = db.get(Media, media_id)
+            # SQLite gives the id of a deleted file to the next one: the names tell them apart.
+            if not media or media.original_token != original_token:
+                media_files.remove([(token, original_token)])
+                return
+            for field, value in vars(made).items():
+                setattr(media, field, value)
+            media.status = "ready"
+            db.commit()
 
 
 def resume_processing() -> None:
@@ -159,20 +184,40 @@ def wait() -> None:
 
 # ── Changing ──────────────────────────────────────────────────────────────────
 def update(db: Session, media: Media, data: MediaUpdate) -> Media:
-    if data.kind is not None:
-        media.kind = data.kind
-    if data.caption is not None:
-        media.caption = data.caption.strip()
-    if data.is_private is not None and data.is_private != media.is_private:
-        # Nobody else has the links yet while it is being processed.
-        if data.is_private and media.status == "ready":
-            media.token, media.original_token = media_files.rename(media.token, media.original_token)
-        media.is_private = data.is_private
-    db.commit()
+    with _state_lock:
+        _reload(db, media)
+        if data.kind is not None:
+            media.kind = data.kind
+        if data.caption is not None:
+            media.caption = data.caption.strip()
+        old = new = None
+        if data.is_private is not None and data.is_private != media.is_private:
+            # Nobody else has the links yet while it is being processed.
+            if data.is_private and media.status == "ready":
+                old = (media.token, media.original_token)
+                new = media_files.add_names(*old)
+                media.token, media.original_token = new
+            media.is_private = data.is_private
+        # The files have both names until the database is written: whatever happens, those it holds exist.
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            if new:
+                media_files.remove([new])
+            raise
+        if old:
+            media_files.remove([old])
     return media
 
 
 def delete(db: Session, media: Media) -> None:
+    with _state_lock:
+        _reload(db, media)
+        _delete(db, media)
+
+
+def _delete(db: Session, media: Media) -> None:
     files = [(media.token, media.original_token)]
     db.delete(media)
     db.commit()

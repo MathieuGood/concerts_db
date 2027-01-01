@@ -5,6 +5,8 @@ import type { Position } from '@/models/Position'
 export const cityService = {
   getAll: (country_id?: number) =>
     api.get<City[]>(country_id ? `/city/?country_id=${country_id}` : '/city/'),
+  /** Without the cache: what an edit must start from */
+  getFresh: (id: number) => api.fresh<City>(`/city/${id}`),
   create: (name: string, country_id: number, position?: Position) =>
     api.post<City>('/city/', { name, country_id, ...position }),
   update: (id: number, name: string, country_id: number, position: Position) =>

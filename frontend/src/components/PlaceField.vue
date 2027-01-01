@@ -43,8 +43,9 @@ async function search() {
   }
 }
 
+/** What was typed stays: the address found is often less precise. */
 function choose({ address, latitude, longitude }: GeocodeResult) {
-  model.value = { address: props.city ? null : address || model.value.address, latitude, longitude }
+  model.value = { address: props.city ? null : model.value.address || address, latitude, longitude }
   results.value = null
 }
 function move(latitude: number | null, longitude: number | null) {

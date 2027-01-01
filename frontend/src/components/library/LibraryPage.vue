@@ -45,7 +45,8 @@ export interface LibraryConfig<Row extends LibraryRow, Draft, Item extends { id:
 </script>
 
 <script setup lang="ts" generic="Row extends LibraryRow, Draft, Item extends { id: number }">
-import { computed, onMounted, ref, useId, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import Menu from 'primevue/menu'
@@ -81,8 +82,15 @@ const { displayed, sentinelRef, displayCount } = useInfiniteScroll(results)
 watch([search, sort], () => { displayCount.value = 30 })
 
 // ── Editing ──────────────────────────────────────────────────────────────────
-const { editingId, draft, saving, startAdd, startEdit, cancel, save, remove } = useRowEditing(config)
+const { editingId, draft, saving, startAdd, startEdit, cancel, save, remove, hasChanges, confirmDiscard } = useRowEditing(config)
 const isValid = computed(() => config.isValid(draft.value))
+
+onBeforeRouteLeave(confirmDiscard)
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  if (hasChanges()) e.preventDefault()
+}
+onMounted(() => window.addEventListener('beforeunload', onBeforeUnload))
+onUnmounted(() => window.removeEventListener('beforeunload', onBeforeUnload))
 
 // ── Expansion ────────────────────────────────────────────────────────────────
 // Expanding covers every entity of the row, so it stays open when its first one goes away.

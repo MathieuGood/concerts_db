@@ -22,7 +22,7 @@ const props = defineProps<{
   prepare?: () => Promise<void>
   /** Draft for a new entity, with the text typed in the filter. */
   emptyDraft: (name: string) => Draft
-  toDraft: (item: T) => Draft
+  toDraft: (item: T) => Draft | Promise<Draft>
   isValid: (draft: Draft) => boolean
   /** Creates the entity when `id` is null, updates it otherwise. */
   save: (draft: Draft, id: number | null) => Promise<T>
@@ -47,10 +47,9 @@ const draft = ref(null) as Ref<Draft | null>
 const saving = ref(false)
 const isBlocking = useNestedForm(() => editingId.value !== null)
 
-async function open(id: number | 'new', value: Draft) {
+async function open(id: number | 'new', value: Draft | Promise<Draft>) {
   try {
-    await props.prepare?.()
-    draft.value = value
+    ;[draft.value] = await Promise.all([value, props.prepare?.()])
     editingId.value = id
   } catch (e) {
     notify.error('Chargement impossible', e)

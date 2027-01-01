@@ -5,10 +5,12 @@ import MediaGallery from './MediaGallery.vue'
 import { festivalName, formatDate, personName } from '@/utils/format'
 import { hasPosition } from '@/models/Position'
 import type { Event } from '@/models/Event'
-import type { Media } from '@/models/Media'
+import type { Media, MediaPending } from '@/models/Media'
+import type { Ask } from '@/composables/useAsk'
 
-const props = defineProps<{ event: Event; editable?: boolean }>()
-const emit = defineEmits<{ mediaChange: [media: Media[]] }>()
+const props = defineProps<{ event: Event; editable?: boolean; ask: Ask }>()
+const pending = defineModel<MediaPending>('mediaPending', { default: null })
+const emit = defineEmits<{ mediaChange: [change: (media: Media[]) => Media[]] }>()
 
 const artists = computed(() => props.event.concerts.map((c) => c.artist?.name).filter(Boolean) as string[])
 // One artist per line is the most striking, as long as they all fit on the screen
@@ -68,6 +70,6 @@ const detailedConcerts = computed(() => props.event.concerts.filter((c) => c.i_p
       <p class="mt-1 text-gray-600 dark:text-gray-300">{{ event.attendees.map(personName).join(', ') }}</p>
     </section>
 
-    <MediaGallery :event-id="event.id" :media="event.media ?? []" :editable="editable" @change="emit('mediaChange', $event)" />
+    <MediaGallery v-model:pending="pending" :event-id="event.id" :media="event.media ?? []" :editable="editable" :ask="ask" @change="emit('mediaChange', $event)" />
   </article>
 </template>

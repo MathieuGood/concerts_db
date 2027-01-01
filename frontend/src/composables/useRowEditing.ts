@@ -1,10 +1,11 @@
 import { ref, type Ref } from 'vue'
-import { useAsk } from '@/composables/useAsk'
+import { DISCARD, useAsk } from '@/composables/useAsk'
 import { useNotify } from '@/composables/useNotify'
 
 export interface EditingConfig<Item extends { id: number }, Draft> {
   emptyDraft: () => Draft
-  toDraft: (item: Item) => Draft
+  /** May read the item again first, so that the edit does not start from an old copy. */
+  toDraft: (item: Item) => Draft | Promise<Draft>
   isValid: (draft: Draft) => boolean
   /** Creates the entity when `id` is null, updates it otherwise. */
   save: (draft: Draft, id: number | null) => Promise<void>
@@ -22,13 +23,24 @@ export function useRowEditing<Item extends { id: number }, Draft>(config: Editin
   const draft = ref(config.emptyDraft()) as Ref<Draft>
   const saving = ref(false)
 
-  function open(id: number | 'new', value: Draft) {
-    if (saving.value) return
-    draft.value = value
-    editingId.value = id
+  let pristine = ''
+  const hasChanges = () => editingId.value !== null && JSON.stringify(draft.value) !== pristine
+  const confirmDiscard = async () => !hasChanges() || (await ask(DISCARD))
+
+  async function open(id: number | 'new', read: () => Draft | Promise<Draft>) {
+    if (saving.value || !(await confirmDiscard())) return
+    try {
+      const value = await read()
+      if (saving.value) return
+      draft.value = value
+      pristine = JSON.stringify(value)
+      editingId.value = id
+    } catch (error) {
+      notify.error('Chargement impossible', error)
+    }
   }
-  const startAdd = () => open('new', config.emptyDraft())
-  const startEdit = (item: Item) => open(item.id, config.toDraft(item))
+  const startAdd = () => open('new', config.emptyDraft)
+  const startEdit = (item: Item) => open(item.id, () => config.toDraft(item))
   const cancel = () => { if (!saving.value) editingId.value = null }
 
   /** On failure the form stays open with what was typed. */
@@ -66,5 +78,5 @@ export function useRowEditing<Item extends { id: number }, Draft>(config: Editin
     }
   }
 
-  return { editingId, draft, saving, startAdd, startEdit, cancel, save, remove }
+  return { editingId, draft, saving, startAdd, startEdit, cancel, save, remove, hasChanges, confirmDiscard }
 }

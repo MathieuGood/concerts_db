@@ -64,7 +64,10 @@ const config: LibraryConfig<Row, Draft> = {
     stats.value = groupEvents(events, (event) => [event.venue?.city_id])
   },
   emptyDraft: () => ({ name: '', country: null, place: { ...NO_PLACE } }),
-  toDraft: (row) => ({ name: row.name, country: row.country, place: { ...row.place } }),
+  async toDraft({ id }) {
+    const city = await cityService.getFresh(id)
+    return { name: city.name, country: city.country, place: placeOf(city) }
+  },
   isValid: (draft) => draft.name.trim() !== '' && isFilled(draft.country),
   async save(draft, id) {
     const country = await resolveCountry(draft.country)
