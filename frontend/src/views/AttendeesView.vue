@@ -4,12 +4,12 @@ import InputText from 'primevue/inputtext'
 import FormField from '@/components/library/FormField.vue'
 import LibraryPage, { type LibraryConfig } from '@/components/library/LibraryPage.vue'
 import {
-  formatPeriod, groupEvents, joinParts, statsOf, upsert, venueAndCity, type StatsById,
+  formatPeriod, groupEvents, joinParts, statsOf, upsert, type StatsById,
 } from '@/components/library/helpers'
 import { attendeeService } from '@/services/attendeeService'
 import { eventService } from '@/services/eventService'
 import type { Attendee } from '@/models/Attendee'
-import { artistNames, personName, plural } from '@/utils/format'
+import { artistNames, personName, placeName, plural } from '@/utils/format'
 
 const attendees = shallowRef<Attendee[]>([])
 const stats = shallowRef<StatsById>(new Map())
@@ -46,7 +46,7 @@ const config: LibraryConfig<Row, Draft> = {
     events: row.stats.events,
   }),
   eventTitle: artistNames,
-  eventSubtitle: venueAndCity,
+  eventSubtitle: placeName,
 
   async load() {
     const [allAttendees, events] = await Promise.all([attendeeService.getAll(), eventService.getAll()])

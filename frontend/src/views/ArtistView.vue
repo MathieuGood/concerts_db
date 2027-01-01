@@ -7,7 +7,7 @@ import LoadError from '@/components/LoadError.vue'
 import EntityForm from '@/components/library/EntityForm.vue'
 import FormField from '@/components/library/FormField.vue'
 import SuggestInput from '@/components/library/SuggestInput.vue'
-import { groupEvents, joinParts, resolveCountry, statsOf, venueAndCity, type Suggestion } from '@/components/library/helpers'
+import { groupEvents, joinParts, resolveCountry, statsOf, type Suggestion } from '@/components/library/helpers'
 import { useAuth } from '@/composables/useAuth'
 import { useRowEditing } from '@/composables/useRowEditing'
 import type { Artist } from '@/models/Artist'
@@ -16,7 +16,7 @@ import type { Event } from '@/models/Event'
 import { artistService } from '@/services/artistService'
 import { countryService } from '@/services/countryService'
 import { eventService } from '@/services/eventService'
-import { festivalName, formatDate, plural } from '@/utils/format'
+import { festivalName, formatDate, placeName, plural } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -61,14 +61,48 @@ const summary = computed(() => {
 const years = computed(() => {
   const { first, last, events } = stats.value
   if (!first || !last || yearOf(first) === yearOf(last)) return []
-  const list = Array.from({ length: yearOf(last) - yearOf(first) + 1 }, (_, i) => ({ year: yearOf(first) + i, count: 0 }))
-  for (const e of events) list[yearOf(e.event_date) - yearOf(first)]!.count++
+  const list = Array.from({ length: yearOf(last) - yearOf(first) + 1 }, (_, i) => ({ year: yearOf(first) + i, events: [] as Event[] }))
+  for (const e of events) list[yearOf(e.event_date) - yearOf(first)]!.events.push(e)
   return list
 })
-const most = computed(() => Math.max(...years.value.map((y) => y.count)))
+const most = computed(() => Math.max(...years.value.map((y) => y.events.length)))
 const hasDots = computed(() => most.value <= 5 && years.value.length <= 16)
 /** Not every year has room for its label. */
 const isLabelled = (i: number) => (years.value.length - 1 - i) % Math.ceil(years.value.length / 14) === 0
+
+// ── Timeline and list, lit together ───────────────────────────────────────────
+/** Under the pointer, or touched. The label is only for the timeline: the list says it all. */
+const active = ref<{ ids: number[]; year?: number; label?: string } | null>(null)
+const isLit = (id: number) => active.value?.ids.includes(id) ?? false
+const isDimmed = (events: Event[]) => active.value !== null && !events.some((e) => isLit(e.id))
+
+const dotLabel = (e: Event) => `${formatDate(e.event_date)}, ${e.venue?.name ?? 'salle non renseignée'}`
+const light = (events: Event[], year: number, label: string) => { active.value = { ids: events.map((e) => e.id), year, label } }
+const lightRow = (e: Event) => { active.value = { ids: [e.id] } }
+const unlight = () => { active.value = null }
+/** A finger has no hover: entering and leaving would only flash. */
+const ifMouse = (e: PointerEvent, action: () => void) => { if (e.pointerType === 'mouse') action() }
+
+function showRow(id: number) {
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  document.getElementById(`event-${id}`)?.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' })
+}
+let pointer = ''
+/**
+ * Opens the concert, except for a finger: dots are small, so it first shows which one was touched.
+ * Listened to in the capture phase, before RouterLink navigates.
+ */
+function onDotClick(click: MouseEvent, event: Event, year: number) {
+  if (pointer !== 'touch') return
+  click.preventDefault()
+  light([event], year, dotLabel(event))
+  showRow(event.id)
+}
+/** Keeps the label on the screen at both ends. */
+function labelSide(i: number) {
+  const at = (i + 0.5) / years.value.length
+  return at < 1 / 3 ? 'left-0' : at > 2 / 3 ? 'right-0' : 'left-1/2 -translate-x-1/2'
+}
 
 function context(event: Event) {
   const others = event.concerts.filter((c) => c.artist_id !== artist.value?.id).map((c) => c.artist?.name).filter(Boolean)
@@ -134,14 +168,50 @@ function goBack() {
         <p v-if="artist.country" class="text-sm text-gray-500 dark:text-gray-400">{{ artist.country.name }}</p>
       </header>
 
-      <div v-if="years.length" class="flex rounded-xl bg-white px-3 pt-4 pb-2.5 dark:bg-gray-900" role="img" :aria-label="years.filter((y) => y.count).map((y) => `${y.year} : ${y.count}`).join(', ')">
-        <div v-for="({ year, count }, i) in years" :key="year" class="flex min-w-0 flex-1 flex-col items-center justify-end">
-          <div v-if="hasDots" class="flex h-20 flex-col justify-end gap-1 pb-1.5">
-            <span v-for="n in count" :key="n" class="size-3 rounded-full bg-primary" />
+      <div v-if="years.length" class="flex rounded-xl bg-white px-3 pt-4 pb-2.5 dark:bg-gray-900" role="group" aria-label="Concerts par année" @pointerdown="pointer = $event.pointerType">
+        <div v-for="({ year, events: inYear }, i) in years" :key="year" class="relative flex min-w-0 flex-1 flex-col justify-end">
+          <span
+            v-if="active?.label && active.year === year"
+            class="pointer-events-none absolute bottom-full z-10 mb-1 rounded-md bg-gray-900 px-2.5 py-1.5 text-sm whitespace-nowrap text-gray-100 shadow-md dark:bg-gray-700"
+            :class="labelSide(i)"
+            aria-hidden="true"
+          >{{ active.label }}</span>
+
+          <!-- Alone in its year, a dot can be caught on the whole height -->
+          <div v-if="hasDots" class="flex flex-col justify-end pb-1" :style="{ height: `${Math.max(44, most * 20 + 4)}px` }">
+            <RouterLink
+              v-for="event in inYear"
+              :key="event.id"
+              :to="`/event/${event.id}`"
+              :aria-label="dotLabel(event)"
+              class="flex w-full items-end justify-center rounded-sm pb-1 transition-opacity"
+              :class="[inYear.length === 1 ? 'h-full' : 'h-5', { 'opacity-30': isDimmed([event]) }]"
+              @pointerenter="ifMouse($event, () => light([event], year, dotLabel(event)))"
+              @pointerleave="ifMouse($event, unlight)"
+              @focus="light([event], year, dotLabel(event))"
+              @blur="unlight"
+              @click.capture="onDotClick($event, event, year)"
+            >
+              <span class="size-3 rounded-full bg-primary transition-transform" :class="{ 'scale-135': isLit(event.id) }" />
+            </RouterLink>
           </div>
-          <div v-else class="flex h-20 w-full max-w-8 flex-col justify-end px-px sm:px-0.5">
-            <span v-if="count" class="rounded-t-sm bg-primary" :style="{ height: `${(count / most) * 100}%` }" />
+          <div v-else class="flex h-20 justify-center">
+            <button
+              v-if="inYear.length"
+              type="button"
+              :aria-label="`${year} : ${plural(inYear.length, 'concert')}`"
+              class="flex h-full w-full max-w-8 cursor-pointer flex-col justify-end px-px transition-opacity sm:px-0.5"
+              :class="{ 'opacity-30': isDimmed(inYear) }"
+              @pointerenter="ifMouse($event, () => light(inYear, year, `${year} : ${plural(inYear.length, 'concert')}`))"
+              @pointerleave="ifMouse($event, unlight)"
+              @focus="light(inYear, year, `${year} : ${plural(inYear.length, 'concert')}`)"
+              @blur="unlight"
+              @click="light(inYear, year, `${year} : ${plural(inYear.length, 'concert')}`); showRow(inYear[0]!.id)"
+            >
+              <span class="rounded-t-sm bg-primary" :style="{ height: `${(inYear.length / most) * 100}%` }" />
+            </button>
           </div>
+
           <span class="font-logo h-5 w-full border-t-2 border-gray-200 pt-1 text-center text-[11px] leading-4 text-gray-500 dark:border-gray-700 dark:text-gray-400">
             <template v-if="isLabelled(i)">{{ String(year).slice(2) }}</template>
           </span>
@@ -150,9 +220,18 @@ function goBack() {
 
       <ul v-if="stats.events.length" class="divide-y divide-gray-100 overflow-hidden rounded-xl bg-white dark:divide-gray-800 dark:bg-gray-900">
         <li v-for="event in stats.events" :key="event.id">
-          <RouterLink :to="`/event/${event.id}`" class="flex items-center gap-4 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-800/50 -outline-offset-2! transition-colors">
+          <RouterLink
+            :id="`event-${event.id}`"
+            :to="`/event/${event.id}`"
+            class="flex items-center gap-4 px-4 py-3 -outline-offset-2! transition-colors"
+            :class="{ 'bg-primary/10': isLit(event.id) }"
+            @pointerenter="ifMouse($event, () => lightRow(event))"
+            @pointerleave="ifMouse($event, unlight)"
+            @focus="lightRow(event)"
+            @blur="unlight"
+          >
             <span class="min-w-0 flex-1">
-              <span class="block font-medium break-words">{{ venueAndCity(event) || 'Salle non renseignée' }}</span>
+              <span class="block font-medium break-words">{{ placeName(event) || 'Salle non renseignée' }}</span>
               <span v-if="context(event)" class="block truncate text-sm text-gray-500 dark:text-gray-400">{{ context(event) }}</span>
             </span>
             <time :datetime="event.event_date" class="font-logo shrink-0 text-sm">{{ formatDate(event.event_date) }}</time>

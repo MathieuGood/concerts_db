@@ -16,10 +16,6 @@ export function joinParts(...parts: (string | null | undefined)[]) {
   return parts.filter(Boolean).join(' · ')
 }
 
-export function venueAndCity(event: Event) {
-  return [event.venue?.name, event.venue?.city?.name].filter(Boolean).join(', ')
-}
-
 // ── Stats ────────────────────────────────────────────────────────────────────
 
 export interface EventStats {
