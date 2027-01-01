@@ -12,7 +12,7 @@ export type LngLat = [longitude: number, latitude: number]
 /** Free tiles made from OpenStreetMap, without a key: https://openfreemap.org */
 export const mapStyle = (dark: boolean) => `https://tiles.openfreemap.org/styles/${dark ? 'dark' : 'positron'}`
 
-export function createMap(container: HTMLElement, dark: boolean, options: Partial<MapOptions> = {}) {
+export function createMap(container: HTMLElement, dark: boolean, options: Partial<MapOptions> = {}, controls = true) {
   const map = new MapLibre({
     container,
     style: mapStyle(dark),
@@ -37,6 +37,7 @@ export function createMap(container: HTMLElement, dark: boolean, options: Partia
       }
     }
   })
+  if (!controls) return map
   map.addControl(new AttributionControl({ compact: true }), 'bottom-left')
   map.addControl(new NavigationControl({ showCompass: false }), 'bottom-right')
   return map

@@ -47,6 +47,7 @@ class EventListResponse(EventBase):
     venue: Optional[VenueResponse] = None
     festival: Optional[FestivalResponse] = None
     concerts: Optional[List[ConcertListResponse]] = None
+    poster_url: Optional[str] = None  # small copy of the first poster; filled by the route
     attendees: Optional[List[AttendeeResponse]] = None
 
     model_config = ConfigDict(from_attributes=True)

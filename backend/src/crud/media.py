@@ -58,6 +58,12 @@ def visible(event: Event, full: bool) -> list[MediaResponse]:
     ]
 
 
+def poster(event: Event, full: bool) -> str | None:
+    """Small copy of the first poster the reader may see."""
+    shown = (m for m in event.media_items if m.kind == "poster" and m.has_thumb and m.status == "ready")
+    return next((f"/api/files/{m.token}_thumb.webp" for m in shown if full or not m.is_private), None)
+
+
 def get(db: Session, media_id: int) -> Media:
     media = db.get(Media, media_id)
     if not media:

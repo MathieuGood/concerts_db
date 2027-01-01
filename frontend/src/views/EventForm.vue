@@ -367,7 +367,7 @@ async function deleteEvent() {
 </script>
 
 <template>
-  <div ref="rootRef" class="min-h-full flex flex-col">
+  <div ref="rootRef" class="min-h-full flex flex-col" :class="{ 'bg-gray-50 dark:bg-gray-950': !isEditMode }">
     <!-- Top bar: the form has its own way out at the bottom -->
     <div
       v-if="!isEditMode || loading || loadError"
@@ -405,7 +405,7 @@ async function deleteEvent() {
       v-model:media-pending="mediaPending"
       :editable="canEdit"
       :ask="askHere"
-      class="px-5 sm:px-8 pt-3 pb-10"
+      class="px-4 sm:px-8 pt-2 pb-10"
       @media-change="patchEvent((e) => ({ media: $event(e.media ?? []) }))"
     />
 

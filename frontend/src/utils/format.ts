@@ -5,6 +5,9 @@ export function plural(count: number, singular: string, pluralForm = `${singular
   return `${count.toLocaleString('fr-FR')} ${count < 2 ? singular : pluralForm}`
 }
 
+/** ordinal(1) → "1re", ordinal(2) → "2e" (feminine: "la 1re fois") */
+export const ordinal = (n: number) => (n === 1 ? '1re' : `${n}e`)
+
 /** Formats an API date ("2006-05-18") without any timezone shift. */
 export function formatDate(iso: string, options: Intl.DateTimeFormatOptions = { dateStyle: 'medium' }): string {
   return new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', options)

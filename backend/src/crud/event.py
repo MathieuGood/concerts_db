@@ -37,6 +37,7 @@ def _list_query(db: Session):
         joinedload(Event.festival),
         selectinload(Event.attendees),
         selectinload(Event.concerts).joinedload(Concert.artist),
+        selectinload(Event.media_items),  # for the poster
     )
 
 

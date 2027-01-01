@@ -39,6 +39,8 @@ export interface LibraryConfig<Row extends LibraryRow, Draft, Item extends { id:
   /** Editable entities of the row: itself, or the ones it groups. */
   items: (row: Row) => Item[]
   panel: (item: Item) => LibraryPanel
+  /** Page of the row, opened instead of expanding it. */
+  link?: (row: Row) => string
   eventTitle: (event: Event) => string
   eventSubtitle?: (event: Event) => string
 }
@@ -46,7 +48,7 @@ export interface LibraryConfig<Row extends LibraryRow, Draft, Item extends { id:
 
 <script setup lang="ts" generic="Row extends LibraryRow, Draft, Item extends { id: number }">
 import { computed, onMounted, onUnmounted, ref, useId, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, RouterLink } from 'vue-router'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import Menu from 'primevue/menu'
@@ -228,9 +230,10 @@ const sortMenuLabel = computed(() => {
 
         <ul class="divide-y divide-gray-100 dark:divide-gray-800">
           <li v-for="row in displayed" :key="row.id">
-            <button type="button" :aria-expanded="isExpanded(row)" :aria-controls="`${pageId}-${row.id}`"
+            <component :is="config.link ? RouterLink : 'button'"
+              v-bind="config.link ? { to: config.link(row) } : { type: 'button', 'aria-expanded': isExpanded(row), 'aria-controls': `${pageId}-${row.id}` }"
               class="grid min-h-16 w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto_1rem] items-center py-2.5 text-left text-sm transition-colors hover:bg-gray-50 dark:hover:bg-gray-800/50 sm:min-h-11 sm:py-2"
-              :class="gridClass" @click="toggle(row)">
+              :class="gridClass" @click="config.link || toggle(row)">
               <span class="min-w-0">
                 <span class="block truncate text-base font-medium sm:text-sm">{{ row.name }}</span>
                 <span class="block truncate text-gray-500 dark:text-gray-400 sm:hidden">{{ config.context(row) }}</span>
@@ -240,11 +243,11 @@ const sortMenuLabel = computed(() => {
                 :class="[columnClass(column), column.field === config.sort.field ? 'font-medium' : 'text-gray-500 dark:text-gray-400']">
                 {{ cell(row, column) }}
               </span>
-              <i class="pi pi-chevron-down justify-self-end !text-xs text-gray-400 transition-transform"
-                :class="{ 'rotate-180': isExpanded(row) }" />
-            </button>
+              <i class="pi justify-self-end !text-xs text-gray-400 transition-transform"
+                :class="config.link ? 'pi-chevron-right' : ['pi-chevron-down', { 'rotate-180': isExpanded(row) }]" />
+            </component>
 
-            <div v-if="isExpanded(row)" :id="`${pageId}-${row.id}`" class="space-y-6 px-4 pb-4 pt-1">
+            <div v-if="!config.link && isExpanded(row)" :id="`${pageId}-${row.id}`" class="space-y-6 px-4 pb-4 pt-1">
               <template v-for="{ item, heading, summary, events } in panels(row)" :key="item.id">
                 <EntityForm v-if="canEdit && editingId === item.id" removable :valid="isValid" :saving="saving"
                   @save="save" @cancel="cancel" @remove="remove(item)">

@@ -97,7 +97,7 @@ frontend/
     │                        # useListState (URL), useSortedSearch, useInfiniteScroll, useRowEditing
     ├── router/index.ts      # meta.public | requiresAuth | adminOnly | eventList; scroll restoration
     ├── services/            # api.ts (Bearer, GET cache, errors), session.ts (localStorage), *Service
-    ├── components/          # AppHeader, AppTabBar (mobile), EventDetails, ConcertRow, EntityPicker,
+    ├── components/          # AppHeader, AppTabBar (mobile), EventDetails, MiniMap, ConcertRow, EntityPicker,
     │   │                    # MediaGallery (files of an event), *SelectOrCreate, AttendeeMultiSelect, LoadError, LinkedText, PasswordField
     │   └── library/         # LibraryPage (generic entity page), EntityForm, EventLinks, FormField, SuggestInput, helpers
     ├── utils/               # search.ts (normalize), format.ts (dates, plurals, labels)
@@ -114,6 +114,7 @@ frontend/
 | `/event/:id` | EventList + EventForm dialog | **public read**; `?edit=true` if owner or admin |
 | `/event/new` | EventList + EventForm dialog | auth |
 | `/map` | MapView (`?vue=chaleur`, `?annee=2019`, `?salle=ID`) | **public read** |
+| `/artists/:id` | ArtistView (timeline, concerts, edit) | **public read** |
 | `/library`, `/artists`, `/venues`, `/cities`, `/countries`, `/festivals`, `/stats` | *ListView | **public read** |
 | `/attendees` | AttendeesView | auth (user-scoped) |
 | `/profile` | ProfileView (password, API keys, theme, sign out) | auth |
@@ -239,7 +240,9 @@ Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`,
 - **Map:** MapLibre with the free OpenFreeMap tiles (no key), loaded only by `/map` and the place form (`utils/map.ts`). Bubbles are native clusters of one point per venue. `PlaceField` finds an address through `GET /geocode` (session), which asks Nominatim from the server: one request per second, never at each key press.
 - **Feedback:** `useNotify` for toasts, `useAsk` for confirmations. A failed save keeps the form open. In the event form, missing fields are shown inline (`FieldError`), and an open inline creation form blocks saving (`useNestedForms`).
 - **Touch sizes:** the Tailwind variant `touch:` (narrow screen or coarse pointer) gives controls their 44px, see `styles.css`.
-- **Stats:** the year and the filter live in the URL (`?annee=2019&scene=oui`).
+- **Stats:** the year and the filter live in the URL (`?annee=2019&scene=oui`). Without a year, the most seen artists, venues, cities and people are shown; with one, its concerts.
+- **Concert page:** `EventDetails` is drawn as a ticket, with the first poster (`kind: poster`) on top. The list only gets its thumbnail (`poster_url`).
+- **Logo font:** `font-logo` (DepartureMono) is also the font of dates, years and counts, like on a printed ticket; not for text.
 - **After a deploy:** a tab left open reloads the page when a lazy view's chunk is gone (`main.ts`).
 - **Accent-insensitive search:** `utils/search.ts` exports `normalize(s)` (NFD decompose + strip diacritics + lowercase).
 - **Infinite scroll:** everything is loaded once, filtered and sorted as a whole, then rendered 30 at a time by `useInfiniteScroll(items)`. Its sentinel must come after the list.

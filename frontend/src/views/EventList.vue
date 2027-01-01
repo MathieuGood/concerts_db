@@ -4,6 +4,7 @@ import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
+import Popover from 'primevue/popover'
 import SelectButton from 'primevue/selectbutton'
 import EventForm from '@/views/EventForm.vue'
 import LoadError from '@/components/LoadError.vue'
@@ -175,6 +176,8 @@ const filtered = computed(() => {
 
 const { displayed, sentinelRef, displayCount } = useInfiniteScroll(filtered)
 
+const hasPosters = computed(() => events.value.some((e) => e.poster_url))
+
 const yearOf = (e: Event) => e.event_date.slice(0, 4)
 const countByYear = computed(() => {
   const counts = new Map<string, number>()
@@ -189,6 +192,39 @@ const years = computed(() => {
     else groups.push({ year: yearOf(event), events: [event] })
   }
   return groups
+})
+
+// ── Filters behind the button ─────────────────────────────────────────────────
+const orderOptions = [{ label: 'Plus récents', value: true }, { label: 'Plus anciens', value: false }]
+const filtersRef = ref<InstanceType<typeof Popover> | null>(null)
+/** Shown under the search, to be seen and removed without opening the filters. */
+const chips = computed(() => {
+  const list: { label: string; icon: string; remove: () => void }[] = []
+  if (activeFilter.value) {
+    list.push({ label: activeFilterLabel.value, icon: FILTERS[activeFilter.value.type].icon, remove: () => { activeFilter.value = null } })
+  }
+  const played = playedOptions.find((o) => o.value === playedFilter.value)!
+  if (played.value !== 'all') list.push({ label: played.label, icon: 'pi pi-microphone', remove: () => { playedFilter.value = 'all' } })
+  if (!newestFirst.value) list.push({ label: 'Plus anciens d’abord', icon: 'pi pi-arrow-up', remove: () => { newestFirst.value = true } })
+  return list
+})
+
+// ── A concert of the same month, another year ─────────────────────────────────
+const memory = computed(() => {
+  if (searchDebounced.value.trim() || chips.value.length) return null
+  const today = new Date()
+  const [year, month, day] = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+  const past = events.value
+    .filter((e) => Number(yearOf(e)) < year && Number(e.event_date.slice(5, 7)) === month)
+    .sort((a, b) => a.event_date.localeCompare(b.event_date))
+  const sameDay = past.filter((e) => Number(e.event_date.slice(8)) === day)
+  const pool = sameDay.length ? sameDay : past
+  // Another one each day, the same all day long
+  const event = pool[day % pool.length]
+  if (!event) return null
+  const ago = `il y a ${plural(year - Number(yearOf(event)), 'an')}`
+  const of = today.toLocaleDateString('fr-FR', { month: 'long' })
+  return { event, when: sameDay.length ? `Un ${day} ${of}, ${ago}` : `Un mois ${/^[ao]/.test(of) ? 'd’' : 'de '}${of}, ${ago}` }
 })
 
 // ── Suggestions ───────────────────────────────────────────────────────────────
@@ -263,7 +299,8 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
     <h1 class="sr-only">Concerts</h1>
 
     <div class="space-y-3">
-      <div class="relative" @focusout="showSuggestions = false">
+      <div class="flex gap-2">
+      <div class="relative min-w-0 flex-1" @focusout="showSuggestions = false">
         <i
           class="pi pi-search pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm! text-gray-400"
           aria-hidden="true"
@@ -321,43 +358,65 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
           </li>
         </ul>
       </div>
+        <Button
+          v-if="status === 'ready' && events.length"
+          icon="pi pi-sliders-h"
+          label="Filtrer"
+          severity="secondary"
+          class="shrink-0 max-sm:px-3.5!"
+          aria-haspopup="dialog"
+          @click="filtersRef?.toggle($event)"
+        />
+        <Popover ref="filtersRef" aria-label="Filtres">
+          <div class="w-[min(20rem,calc(100vw-4rem))] space-y-4">
+            <div v-if="hasPlayedEvents">
+              <p class="mb-1.5 text-sm font-medium">Concerts</p>
+              <SelectButton v-model="playedFilter" :options="playedOptions" option-label="label" option-value="value" :allow-empty="false" aria-label="Filtrer les concerts" class="played-filter" />
+            </div>
+            <div>
+              <p class="mb-1.5 text-sm font-medium">Ordre</p>
+              <SelectButton v-model="newestFirst" :options="orderOptions" option-label="label" option-value="value" :allow-empty="false" aria-label="Ordre des dates" class="played-filter" />
+            </div>
+          </div>
+        </Popover>
+      </div>
 
       <template v-if="status === 'ready' && events.length">
-        <SelectButton
-          v-if="hasPlayedEvents"
-          v-model="playedFilter"
-          :options="playedOptions"
-          option-label="label"
-          option-value="value"
-          :allow-empty="false"
-          aria-label="Filtrer les concerts"
-          class="played-filter"
-        />
+        <ul v-if="chips.length" class="flex flex-wrap gap-2">
+          <li v-for="chip in chips" :key="chip.label" class="min-w-0 max-w-full">
+            <button
+              type="button"
+              :aria-label="`Retirer le filtre ${chip.label}`"
+              class="flex max-w-full items-center gap-2 px-4 min-h-9 touch:min-h-11 rounded-full bg-primary/10 text-primary text-sm font-medium cursor-pointer"
+              @click="chip.remove"
+            >
+              <i :class="chip.icon" class="text-xs!" aria-hidden="true" />
+              <span class="truncate">{{ chip.label }}</span>
+              <i class="pi pi-times text-xs!" aria-hidden="true" />
+            </button>
+          </li>
+        </ul>
 
-        <button
-          v-if="activeFilter"
-          type="button"
-          :aria-label="`Retirer le filtre ${activeFilterLabel}`"
-          class="flex w-fit max-w-full items-center gap-2 px-4 min-h-9 touch:min-h-11 rounded-full bg-primary/10 text-primary text-sm font-medium cursor-pointer"
-          @click="activeFilter = null"
+        <p v-if="searchDebounced.trim() || chips.length" role="status" class="text-sm text-gray-500 dark:text-gray-400">
+          {{ plural(filtered.length, 'concert') }}
+        </p>
+
+        <RouterLink
+          v-if="memory"
+          :to="`/event/${memory.event.id}`"
+          class="mt-4 flex items-center gap-4 rounded-xl bg-gray-900 px-4 py-3.5 text-gray-100 hover:bg-gray-800 dark:bg-gray-800 dark:hover:bg-gray-700 transition-colors"
         >
-          <i :class="FILTERS[activeFilter.type].icon" class="text-xs!" aria-hidden="true" />
-          <span class="truncate">{{ activeFilterLabel }}</span>
-          <i class="pi pi-times text-xs!" aria-hidden="true" />
-        </button>
-
-        <div v-if="filtered.length" class="flex items-center justify-between text-sm text-gray-500 dark:text-gray-400">
-          <span role="status">{{ plural(filtered.length, 'concert') }}</span>
-          <button
-            type="button"
-            class="flex items-center gap-1.5 min-h-11 cursor-pointer hover:text-gray-900 dark:hover:text-gray-100"
-            aria-label="Inverser l'ordre des dates"
-            @click="newestFirst = !newestFirst"
-          >
-            <i :class="newestFirst ? 'pi pi-arrow-down' : 'pi pi-arrow-up'" class="text-xs!" aria-hidden="true" />
-            {{ newestFirst ? 'Plus récents' : 'Plus anciens' }}
-          </button>
-        </div>
+          <span class="min-w-0 flex-1">
+            <span class="block text-sm text-gray-300">{{ memory.when }}</span>
+            <span class="mt-0.5 block font-semibold line-clamp-2 break-words">{{ artistNames(memory.event) }}</span>
+            <span class="block truncate text-sm text-gray-300">{{ [memory.event.venue?.name, memory.event.venue?.city?.name].filter(Boolean).join(', ') }}</span>
+          </span>
+          <img v-if="memory.event.poster_url" :src="memory.event.poster_url" alt="" class="h-16 w-12 shrink-0 rounded object-cover" />
+          <time v-else :datetime="memory.event.event_date" class="font-logo shrink-0 text-center leading-tight text-[#ff79c6]">
+            <span class="block text-2xl">{{ formatDate(memory.event.event_date, { day: 'numeric' }) }}</span>
+            <span class="block text-xs">{{ yearOf(memory.event) }}</span>
+          </time>
+        </RouterLink>
       </template>
     </div>
 
@@ -378,12 +437,12 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
     </div>
 
     <template v-else>
-      <section v-for="group in years" :key="group.year" :aria-labelledby="`year-${group.year}`" class="mb-6">
+      <section v-for="(group, i) in years" :key="group.year" :aria-labelledby="`year-${group.year}`" class="mb-6" :class="{ 'mt-3': !i }">
         <h2
           :id="`year-${group.year}`"
-          class="sticky top-(--header-height) z-10 -mx-4 px-4 py-2 flex items-baseline gap-2 bg-gray-50/95 dark:bg-gray-950/95 backdrop-blur"
+          class="sticky top-(--header-height) z-10 -mx-4 px-4 py-2 flex items-baseline justify-between gap-2 bg-gray-50/95 dark:bg-gray-950/95 backdrop-blur"
         >
-          <span class="text-lg font-semibold tabular-nums">{{ group.year }}</span>
+          <span class="font-logo text-xl">{{ group.year }}</span>
           <span class="text-sm text-gray-500 dark:text-gray-400">{{ plural(countByYear.get(group.year)!, 'concert') }}</span>
         </h2>
 
@@ -393,8 +452,8 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
               :to="`/event/${event.id}`"
               class="flex items-center gap-4 px-4 py-3.5 hover:bg-gray-50 dark:hover:bg-gray-800/50 active:bg-gray-100 dark:active:bg-gray-800 -outline-offset-2! transition-colors"
             >
-              <time :datetime="event.event_date" class="w-10 shrink-0 text-center leading-tight">
-                <span class="block text-xl font-semibold tabular-nums">{{ formatDate(event.event_date, { day: 'numeric' }) }}</span>
+              <time :datetime="event.event_date" class="font-logo w-11 shrink-0 text-center leading-tight">
+                <span class="block text-2xl">{{ formatDate(event.event_date, { day: 'numeric' }) }}</span>
                 <span class="block text-xs text-gray-500 dark:text-gray-400">{{ formatDate(event.event_date, { month: 'short' }) }}</span>
               </time>
 
@@ -416,6 +475,9 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
                   <span class="block truncate text-gray-500 dark:text-gray-400">{{ event.venue?.city?.name }}</span>
                 </span>
               </span>
+              <img v-if="event.poster_url" :src="event.poster_url" alt="" loading="lazy" class="h-14 w-10.5 shrink-0 rounded object-cover" />
+              <!-- Keeps the venues aligned -->
+              <span v-else-if="hasPosters" class="hidden w-10.5 shrink-0 sm:block" />
             </RouterLink>
           </li>
         </ul>
