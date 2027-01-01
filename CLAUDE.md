@@ -282,13 +282,17 @@ Règles fixées par l'utilisateur :
 - Un billet prouve un achat, pas une présence : demander s'il y était, avec qui, et quels groupes il a vus.
 - Donner les preuves (billet, mail, page web ouverte) et dire ce qui reste incertain.
 - Gmail et l'app Notes : lecture seule ; demander avant de télécharger une pièce jointe.
+- **Visuels :** pour chaque soirée, chercher et joindre sans redemander affiche, flyer, running order et billet, toujours avec `--private` ; au minimum le logo de la bonne édition du festival. Running order : `--kind other --caption "Running order"`. Ouvrir chaque image avant l'envoi (année, ville, groupes) et noter sa source dans `~/SynologyDrive/Concerts/media/affiches_web/SOURCES.csv`.
+- **Vidéos :** ne pas les envoyer pour l'instant ; les ajouter à `~/SynologyDrive/Concerts/media/tri_photos/VIDEOS_EN_ATTENTE.csv`.
+- **Facebook** (navigateur de l'utilisateur) : lecture seule. Les running orders sont souvent dans la discussion de l'événement. Les archives de La Laiterie (`artefact.org`) donnent aussi des horaires.
 
 Déroulé d'une soirée :
 1. Réunir les sources, puis chercher la soirée en base (`GET /v1/events?date=…`, `?artist=…`).
 2. Proposer l'entrée et attendre la réponse.
 3. `POST` (nouvelle soirée) ou `PATCH` (correction) avec `dry_run: true`, contrôler `changes` et `warnings`, puis envoyer sans.
 4. Relire la soirée avec un `GET`.
-5. Mettre à jour le suivi : ligne concernée, journal, « ▶️ Reprendre ici ».
+5. Joindre les photos validées et les visuels, puis relire la soirée.
+6. Mettre à jour le suivi : ligne concernée, journal, « ▶️ Reprendre ici ».
 
 ## Traitement des billets de concert (ticket processing)
 
