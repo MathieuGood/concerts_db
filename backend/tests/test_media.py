@@ -270,3 +270,16 @@ def test_v1(alice, bob):
     send(api, url)
     full("DELETE", url)
     assert files() == []
+
+
+def test_the_list_shows_the_poster(alice, event, guest):
+    url = f"/event/{event['id']}"
+    send(alice.call, url, picture(size=(60, 40)), kind="photo")
+    poster = send(alice.call, url, picture(size=(40, 60)), kind="poster")
+
+    def listed(who):
+        return next(e for e in who.get("/event/") if e["id"] == event["id"])["poster_url"]
+
+    assert listed(alice) == listed(guest) == poster["thumb_url"]
+    hidden = alice.call("PATCH", f"/media/{poster['id']}", json={"is_private": True})
+    assert listed(guest) is None and listed(alice) == hidden["thumb_url"]

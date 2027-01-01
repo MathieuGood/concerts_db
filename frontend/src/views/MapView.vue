@@ -411,4 +411,8 @@ function openFromUrl() {
 .concert-map .maplibregl-ctrl-bottom-right {
   bottom: 6.25rem;
 }
+/* Beside the zoom buttons, not under them */
+.concert-map .maplibregl-ctrl-bottom-left {
+  max-width: calc(100% - 4rem);
+}
 </style>

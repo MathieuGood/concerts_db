@@ -9,7 +9,7 @@ export function useNavigation() {
   const links = [
     { to: '/', label: 'Concerts', icon: 'pi pi-calendar', isActive: () => route.meta.eventList === true },
     { to: '/map', label: 'Carte', icon: 'pi pi-map', isActive: () => route.path === '/map' },
-    { to: '/library', label: 'Bibliothèque', icon: 'pi pi-book', isActive: () => LIBRARY_PATHS.includes(route.path) },
+    { to: '/library', label: 'Bibliothèque', icon: 'pi pi-book', isActive: () => LIBRARY_PATHS.some((p) => route.path === p || route.path.startsWith(`${p}/`)) },
     { to: '/stats', label: 'Stats', icon: 'pi pi-chart-bar', isActive: () => route.path === '/stats' },
   ] as const
 

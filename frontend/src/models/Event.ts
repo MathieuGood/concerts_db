@@ -18,6 +18,8 @@ export interface Event {
   attendees?: Attendee[]
   /** Only when a single event is loaded, not in the list */
   media?: Media[]
+  /** Small copy of the poster, only in the list */
+  poster_url?: string | null
   /** Same, and only for those who can edit it */
   version?: string | null
 }

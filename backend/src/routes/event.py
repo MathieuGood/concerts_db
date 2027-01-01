@@ -26,6 +26,8 @@ def _visible(event: Event, schema: type[BaseModel], user: Optional[User]) -> Bas
     if isinstance(response, EventResponse):
         response.media = media_crud.visible(event, full)
         response.version = version_of(event) if full else None
+    else:
+        response.poster_url = media_crud.poster(event, full)
     if not full:
         response.comments = ""
         response.attendees = []

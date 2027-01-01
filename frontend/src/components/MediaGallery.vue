@@ -79,6 +79,7 @@ watch(() => props.media, (media) => {
 
 // ── Viewer ────────────────────────────────────────────────────────────────────
 const openId = ref<number | null>(null)
+defineExpose({ open: (id: number) => { openId.value = id } })
 const index = computed(() => props.media.findIndex((m) => m.id === openId.value))
 const current = computed(() => props.media[index.value])
 const visible = computed({
@@ -253,7 +254,7 @@ async function remove() {
           <label :for="`${uid}-kind`" class="block mb-1.5 text-sm font-medium">
             {{ chosen.length > 1 ? `Type des ${chosen.length} fichiers` : 'Type du fichier' }}
           </label>
-          <Select v-model="kind" :input-id="`${uid}-kind`" :options="MEDIA_KINDS" option-label="label" option-value="value" fluid />
+          <Select v-model="kind" :label-id="`${uid}-kind`" aria-label="Type" :options="MEDIA_KINDS" option-label="label" option-value="value" fluid />
           <p class="mt-1.5 text-sm text-gray-500 dark:text-gray-400">
             {{ kind === 'ticket' ? 'Un billet n’est visible que par vous.' : 'Visible par tous. L’original des photos, vidéos et sons reste réservé à vous.' }}
           </p>

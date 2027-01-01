@@ -24,6 +24,7 @@ const emptyForm = () => ({ current: '', next: '', confirm: '' })
 const form = ref(emptyForm())
 const formError = ref('')
 const saving = ref(false)
+const changing = ref(false)
 
 async function submitPassword() {
   if (!user.value) return
@@ -37,6 +38,7 @@ async function submitPassword() {
     await changePassword(form.value.current, form.value.next)
     await renewSession(user.value.email, form.value.next)
     form.value = emptyForm()
+    changing.value = false
   } catch (e: unknown) {
     formError.value = e instanceof Error ? e.message : 'Modification impossible.'
   } finally {
@@ -85,10 +87,17 @@ async function renewSession(email: string, password: string) {
           <i class="pi pi-chevron-right text-xs! text-gray-400" aria-hidden="true" />
         </RouterLink>
       </template>
-    </div>
-
-    <form class="bg-white dark:bg-gray-900 rounded-xl p-4 sm:p-6 flex flex-col gap-4" @submit.prevent="submitPassword">
-      <h2 class="font-semibold">Changer le mot de passe</h2>
+      <button
+        type="button"
+        :aria-expanded="changing"
+        class="flex w-full items-center gap-3 px-4 min-h-14 text-left cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 -outline-offset-2! transition-colors"
+        @click="changing = !changing"
+      >
+        <i class="pi pi-lock text-gray-400" aria-hidden="true" />
+        <span class="flex-1">Mot de passe</span>
+        <i class="pi pi-chevron-down text-xs! text-gray-400 transition-transform" :class="{ 'rotate-180': changing }" aria-hidden="true" />
+      </button>
+      <form v-if="changing" class="p-4 flex flex-col gap-4" @submit.prevent="submitPassword">
       <!-- Lets password managers know which account is being updated -->
       <input type="email" :value="user.email" autocomplete="username" hidden />
       <PasswordField v-model="form.current" label="Mot de passe actuel" autocomplete="current-password" />
@@ -96,7 +105,8 @@ async function renewSession(email: string, password: string) {
       <PasswordField v-model="form.confirm" label="Confirmer le nouveau mot de passe" autocomplete="new-password" />
       <p v-if="formError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ formError }}</p>
       <Button type="submit" label="Changer le mot de passe" :loading="saving" class="sm:self-start" />
-    </form>
+      </form>
+    </div>
 
     <ApiKeys />
 

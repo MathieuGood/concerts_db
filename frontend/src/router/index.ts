@@ -36,6 +36,7 @@ const router = createRouter({
     { path: '/event/:id(\\d+)', component: EventList,                           meta: { public: true, eventList: true } },
     { path: '/library',  component: () => import('@/views/LibraryView.vue'),  meta: { public: true } },
     { path: '/artists',  component: () => import('@/views/ArtistsView.vue'),  meta: { public: true } },
+    { path: '/artists/:id(\\d+)', component: () => import('@/views/ArtistView.vue'), meta: { public: true } },
     { path: '/venues',   component: () => import('@/views/VenuesView.vue'),   meta: { public: true } },
     { path: '/cities',   component: () => import('@/views/CitiesView.vue'),   meta: { public: true } },
     { path: '/countries',component: () => import('@/views/CountriesView.vue'),meta: { public: true } },

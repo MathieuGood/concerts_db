@@ -51,6 +51,7 @@ const config: LibraryConfig<Row, Draft> = {
   searchText: (row) => `${row.name} ${row.countryName}`,
   context: (row) => joinParts(row.countryName, formatPeriod(row.first, row.last)) || 'Aucun concert',
   figure: (row) => plural(row.concerts, 'concert'),
+  link: (row) => `/artists/${row.id}`,
   items: (row) => [row],
   panel: (row) => ({
     summary: joinParts(

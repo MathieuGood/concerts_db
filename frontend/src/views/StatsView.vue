@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, onMounted, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, shallowRef, computed, onMounted } from 'vue'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import Button from 'primevue/button'
 import ProgressSpinner from 'primevue/progressspinner'
 import SelectButton from 'primevue/selectbutton'
 import LoadError from '@/components/LoadError.vue'
 import { eventService } from '@/services/eventService'
 import { useNotify } from '@/composables/useNotify'
-import { artistNames, festivalName, formatDate, plural } from '@/utils/format'
+import { artistNames, festivalName, formatDate, personName, plural } from '@/utils/format'
 import type { Event } from '@/models/Event'
 
 const route = useRoute()
@@ -42,11 +43,12 @@ const filteredEvents = computed(() =>
     : events.value.filter((e) => isPlayed(e) === (playedFilter.value === 'played')),
 )
 
-/** The latest year with a concert, until one is chosen. */
-const selectedYear = computed<number>({
-  get: () => Number(route.query.annee) || Math.max(...filteredEvents.value.map(yearOf)),
-  set: (year) => { router.replace({ query: { ...route.query, annee: String(year) } }) },
+/** Chosen in the chart; null for all of them. */
+const selectedYear = computed<number | null>({
+  get: () => yearStats.value.find((y) => y.year === Number(route.query.annee))?.year ?? null,
+  set: (year) => { router.replace({ query: { ...route.query, annee: year === null ? undefined : String(year) } }) },
 })
+const neighbour = (step: number) => yearStats.value.find((y) => y.year === selectedYear.value! + step)?.year
 
 async function load() {
   loading.value = true
@@ -101,27 +103,41 @@ const yearStats = computed(() => {
 
 const sum = (counts: number[]) => counts.reduce((total, n) => total + n, 0)
 const maxYearCount = computed(() => Math.max(...yearStats.value.map((y) => y.count), 1))
-/** "’06" rather than "2006" once four digits no longer fit under a bar. */
-const shortYears = computed(() => yearStats.value.length > 20)
 
-// On touch screens the chart may be wider than its card: it scrolls, and fades where it goes on.
-const chartRef = ref<HTMLElement | null>(null)
-const fade = ref({ left: false, right: false })
+// ── Most seen ─────────────────────────────────────────────────────────────────
+interface Top { title: string; all: string; rows: { id: number; name: string; count: number; to: RouteLocationRaw }[] }
 
-function updateFade() {
-  const el = chartRef.value
-  if (!el) return
-  fade.value = { left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 }
+/** The five found in the most events. */
+function top(entries: (e: Event) => [id: number, name: string][], to: (id: number) => RouteLocationRaw): Top['rows'] {
+  const found = new Map<number, { id: number; name: string; count: number; to: RouteLocationRaw }>()
+  for (const e of filteredEvents.value) {
+    for (const [id, name] of new Map(entries(e))) {
+      const row = found.get(id)
+      if (row) row.count++
+      else found.set(id, { id, name, count: 1, to: to(id) })
+    }
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'fr')).slice(0, 5)
 }
-
-watch(chartRef, (el, _, onCleanup) => {
-  if (!el) return
-  const selected = el.querySelector<HTMLElement>('[aria-pressed="true"]')
-  if (selected) el.scrollLeft = selected.offsetLeft - (el.clientWidth - selected.offsetWidth) / 2
-  const observer = new ResizeObserver(updateFade)
-  observer.observe(el)
-  onCleanup(() => observer.disconnect())
-}, { flush: 'post' })
+const tops = computed<Top[]>(() => [
+  {
+    title: 'Groupes les plus vus', all: '/artists',
+    // Not the bands one plays in
+    rows: top((e) => e.concerts.filter((c) => c.artist && !c.i_played).map((c) => [c.artist_id, c.artist!.name]), (id) => `/artists/${id}`),
+  },
+  {
+    title: 'Salles', all: '/venues',
+    rows: top((e) => (e.venue ? [[e.venue_id, e.venue.name]] : []), (id) => ({ path: '/venues', query: { expanded: id } })),
+  },
+  {
+    title: 'Villes', all: '/cities',
+    rows: top((e) => (e.venue?.city ? [[e.venue.city_id, e.venue.city.name]] : []), (id) => ({ path: '/', query: { city: id } })),
+  },
+  {
+    title: 'Avec', all: '/attendees',
+    rows: top((e) => (e.attendees ?? []).map((a) => [a.id, personName(a)]), (id) => ({ path: '/', query: { attendee: id } })),
+  },
+].filter((t) => t.rows.length))
 
 // ── Month breakdown for selected year ─────────────────────────────────────────
 
@@ -168,15 +184,13 @@ const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.
       <section class="rounded-xl bg-white dark:bg-gray-900 py-4">
         <div class="flex items-baseline justify-between gap-3 px-4">
           <h2 class="font-semibold">Concerts par année</h2>
-          <span class="text-sm text-gray-500 dark:text-gray-400">{{ plural(filteredEvents.length, 'concert') }}</span>
+          <span class="text-sm text-gray-500 dark:text-gray-400 tabular-nums" role="status">
+            <template v-if="selectedYear">{{ selectedYear }} : <b class="text-primary">{{ yearTotal }}</b></template>
+            <template v-else>{{ plural(filteredEvents.length, 'concert') }}</template>
+          </span>
         </div>
 
-        <div
-          ref="chartRef"
-          class="chart relative mt-2 px-2 flex overflow-x-auto"
-          :class="{ 'fade-left': fade.left, 'fade-right': fade.right }"
-          @scroll.passive="updateFade"
-        >
+        <div class="mt-2 flex px-3 sm:px-2" role="group" aria-label="Années">
           <button
             v-for="stat in yearStats"
             :key="stat.year"
@@ -184,17 +198,14 @@ const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.
             :aria-pressed="selectedYear === stat.year"
             :aria-label="`${stat.year} : ${plural(stat.count, 'concert')}`"
             :title="`${stat.year} : ${plural(stat.count, 'concert')}`"
-            class="group flex-1 min-w-0 touch:min-w-11 h-44 px-0.5 touch:px-1 pb-1 flex flex-col items-center justify-end gap-1.5 rounded-lg cursor-pointer -outline-offset-2! tabular-nums"
-            @click="selectedYear = stat.year"
+            class="group flex-1 min-w-0 h-44 px-px sm:px-0.5 flex flex-col items-center justify-end gap-1.5 rounded cursor-pointer -outline-offset-2! tabular-nums"
+            @click="selectedYear = selectedYear === stat.year ? null : stat.year"
           >
             <template v-if="stat.count">
+              <span class="hidden sm:block text-xs" :class="selectedYear === stat.year ? 'font-semibold' : 'text-gray-500 dark:text-gray-400'">{{ stat.count }}</span>
               <span
-                class="text-xs"
-                :class="selectedYear === stat.year ? 'font-semibold' : 'text-gray-500 dark:text-gray-400'"
-              >{{ stat.count }}</span>
-              <span
-                class="w-full max-w-8 flex flex-col gap-0.5 rounded overflow-hidden transition-opacity"
-                :class="selectedYear === stat.year ? '' : 'opacity-50 group-hover:opacity-80'"
+                class="w-full max-w-8 flex flex-col gap-px sm:gap-0.5 rounded-sm sm:rounded overflow-hidden transition-opacity"
+                :class="selectedYear === null || selectedYear === stat.year ? '' : 'opacity-40 group-hover:opacity-80'"
                 :style="{ height: `${Math.max((stat.count / maxYearCount) * 112, 4)}px` }"
               >
                 <template v-for="(count, i) in stat.perBand" :key="i">
@@ -208,14 +219,11 @@ const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.
               </span>
             </template>
             <span
-              class="text-xs"
-              :class="selectedYear === stat.year ? 'font-semibold text-primary' : 'text-gray-500 dark:text-gray-400'"
+              class="font-logo h-4 text-[11px] leading-4 whitespace-nowrap"
+              :class="selectedYear === stat.year ? 'text-primary' : 'text-gray-500 dark:text-gray-400'"
             >
-              <template v-if="shortYears">
-                <span class="touch:hidden">’{{ String(stat.year).slice(2) }}</span>
-                <span class="hidden touch:inline">{{ stat.year }}</span>
-              </template>
-              <template v-else>{{ stat.year }}</template>
+              <span class="hidden sm:inline">{{ String(stat.year).slice(2) }}</span>
+              <span v-if="stat.year % 5 === 0" class="-mx-4 sm:hidden">{{ stat.year }}</span>
             </span>
           </button>
         </div>
@@ -228,10 +236,30 @@ const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.
         </div>
       </section>
 
-      <section v-if="Number.isFinite(selectedYear)" aria-live="polite">
-        <div class="flex items-baseline justify-between mb-3">
-          <h2 class="text-lg font-semibold tabular-nums">{{ selectedYear }}</h2>
-          <span class="text-sm text-gray-500 dark:text-gray-400">{{ plural(yearTotal, 'concert') }}</span>
+      <div v-if="selectedYear === null" class="grid items-start gap-4 sm:grid-cols-2">
+        <section v-for="t in tops" :key="t.title" class="rounded-xl bg-white p-4 pt-2 dark:bg-gray-900">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="font-semibold">{{ t.title }}</h2>
+            <RouterLink :to="t.all" :aria-label="`Tout voir : ${t.title.toLowerCase()}`" class="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">Tout voir</RouterLink>
+          </div>
+          <ol class="space-y-1">
+            <li v-for="row in t.rows" :key="row.id">
+              <RouterLink :to="row.to" class="relative flex min-h-10 touch:min-h-11 items-center justify-between gap-3 rounded-md px-2.5 text-sm hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
+                <span class="absolute inset-y-0 left-0 rounded-md bg-primary/12" :style="{ width: `${(row.count / t.rows[0]!.count) * 100}%` }" aria-hidden="true" />
+                <span class="relative min-w-0 truncate font-medium">{{ row.name }}</span>
+                <span class="font-logo relative">{{ row.count }}</span>
+              </RouterLink>
+            </li>
+          </ol>
+        </section>
+      </div>
+
+      <section v-else aria-live="polite">
+        <div class="mb-3 flex items-center gap-1">
+          <Button icon="pi pi-chevron-left" text rounded severity="secondary" size="small" class="-ml-2" aria-label="Année précédente" :disabled="!neighbour(-1)" @click="selectedYear = neighbour(-1)!" />
+          <h2 class="font-logo text-xl">{{ selectedYear }}</h2>
+          <Button icon="pi pi-chevron-right" text rounded severity="secondary" size="small" aria-label="Année suivante" :disabled="!neighbour(1)" @click="selectedYear = neighbour(1)!" />
+          <Button label="Toutes les années" text size="small" class="ml-auto -mr-2" @click="selectedYear = null" />
         </div>
 
         <p v-if="!months.length" class="py-8 text-center text-sm text-gray-500 dark:text-gray-400">
@@ -276,12 +304,4 @@ const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.
 :where(.dark) .band-0 { background: var(--p-primary-400); }
 :where(.dark) .band-1 { background: var(--p-primary-600); }
 :where(.dark) .band-2 { background: var(--p-primary-100); }
-
-.chart {
-  --left: 0px;
-  --right: 0px;
-  mask-image: linear-gradient(to right, transparent, black var(--left), black calc(100% - var(--right)), transparent);
-}
-.chart.fade-left { --left: 2.5rem; }
-.chart.fade-right { --right: 2.5rem; }
 </style>
