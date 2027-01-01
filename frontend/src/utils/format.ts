@@ -1,4 +1,5 @@
 import type { Event } from '@/models/Event'
+import { normalize } from './search'
 
 /** plural(1, 'concert') → "1 concert", plural(2, 'concert') → "2 concerts" */
 export function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
@@ -15,6 +16,12 @@ export function formatDate(iso: string, options: Intl.DateTimeFormatOptions = { 
 
 export function artistNames(event: Event): string {
   return event.concerts.map((c) => c.artist?.name).filter(Boolean).join(', ') || event.name || 'Sans artiste'
+}
+
+/** "La Laiterie, Strasbourg", or just "Dour" when the venue has the name of its city. */
+export function placeName({ venue }: Event): string {
+  const city = venue?.city?.name
+  return [venue?.name, city && normalize(city) !== normalize(venue!.name) ? city : null].filter(Boolean).join(', ')
 }
 
 export function personName(p: { firstname: string; lastname?: string | null }): string {

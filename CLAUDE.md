@@ -242,6 +242,7 @@ Other fields: `city` (new venue), `country` (new city), `venue_id`, artist `id`,
 - **Touch sizes:** the Tailwind variant `touch:` (narrow screen or coarse pointer) gives controls their 44px, see `styles.css`.
 - **Stats:** the year and the filter live in the URL (`?annee=2019&scene=oui`). Without a year, the most seen artists, venues, cities and people are shown; with one, its concerts.
 - **Concert page:** `EventDetails` is drawn as a ticket, with the first poster (`kind: poster`) on top. The list only gets its thumbnail (`poster_url`).
+- **Artist page:** the timeline and the list light each other (`active` in `ArtistView`). A dot opens its concert; a finger first shows its row. Above 5 concerts a year or 16 years, dots become bars, which lead to their year in the list.
 - **Logo font:** `font-logo` (DepartureMono) is also the font of dates, years and counts, like on a printed ticket; not for text.
 - **After a deploy:** a tab left open reloads the page when a lazy view's chunk is gone (`main.ts`).
 - **Accent-insensitive search:** `utils/search.ts` exports `normalize(s)` (NFD decompose + strip diacritics + lowercase).

@@ -7,7 +7,7 @@ import SelectButton from 'primevue/selectbutton'
 import LoadError from '@/components/LoadError.vue'
 import { eventService } from '@/services/eventService'
 import { useNotify } from '@/composables/useNotify'
-import { artistNames, festivalName, formatDate, personName, plural } from '@/utils/format'
+import { artistNames, festivalName, formatDate, personName, placeName, plural } from '@/utils/format'
 import type { Event } from '@/models/Event'
 
 const route = useRoute()
@@ -279,7 +279,7 @@ const yearTotal = computed(() => months.value.reduce((sum, m) => sum + m.events.
               <span class="flex-1 min-w-0">
                 <span class="block font-medium truncate">{{ artistNames(event) }}</span>
                 <span class="block text-sm text-gray-500 dark:text-gray-400 truncate">
-                  {{ [event.venue?.name, event.venue?.city?.name].filter(Boolean).join(', ') }}
+                  {{ placeName(event) }}
                 </span>
                 <span v-if="event.festival" class="block text-xs text-gray-500 dark:text-gray-400 truncate">
                   {{ festivalName(event.festival) }}

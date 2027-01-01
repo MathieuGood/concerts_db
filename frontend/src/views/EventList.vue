@@ -13,7 +13,7 @@ import { useAuth } from '@/composables/useAuth'
 import { useGoBack } from '@/composables/useGoBack'
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll'
 import { useNotify } from '@/composables/useNotify'
-import { artistNames, festivalName, formatDate, personName, plural } from '@/utils/format'
+import { artistNames, festivalName, formatDate, personName, placeName, plural } from '@/utils/format'
 import { normalize } from '@/utils/search'
 import type { Event } from '@/models/Event'
 
@@ -409,7 +409,7 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
           <span class="min-w-0 flex-1">
             <span class="block text-sm text-gray-300">{{ memory.when }}</span>
             <span class="mt-0.5 block font-semibold line-clamp-2 break-words">{{ artistNames(memory.event) }}</span>
-            <span class="block truncate text-sm text-gray-300">{{ [memory.event.venue?.name, memory.event.venue?.city?.name].filter(Boolean).join(', ') }}</span>
+            <span class="block truncate text-sm text-gray-300">{{ placeName(memory.event) }}</span>
           </span>
           <img v-if="memory.event.poster_url" :src="memory.event.poster_url" alt="" class="h-16 w-12 shrink-0 rounded object-cover" />
           <time v-else :datetime="memory.event.event_date" class="font-logo shrink-0 text-center leading-tight text-[#ff79c6]">
@@ -464,7 +464,7 @@ watch(dialogOpen, (open) => { if (!open) refresh() })
                     <i v-if="isPlayed(event)" role="img" aria-label="Sur scène" class="pi pi-microphone text-xs! text-primary" />
                   </span>
                   <span class="block sm:hidden mt-0.5 text-sm text-gray-500 dark:text-gray-400 truncate">
-                    {{ [event.venue?.name, event.venue?.city?.name].filter(Boolean).join(', ') }}
+                    {{ placeName(event) }}
                   </span>
                   <span v-if="event.festival" class="block mt-0.5 text-xs text-gray-500 dark:text-gray-400 truncate">
                     {{ festivalName(event.festival) }}
